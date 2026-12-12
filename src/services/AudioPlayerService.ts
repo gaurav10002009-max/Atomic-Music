@@ -10,7 +10,7 @@ import { UnifiedTrack } from '../providers/types';
 import { RepeatMode, usePlayerStore } from '../store/playerStore';
 import { playbackTracker } from './PlaybackTrackerService';
 
-let isPlayerInitialized = false;
+let setupPromise: Promise<boolean> | null = null;
 
 export const playbackService = async () => {
     TrackPlayer.addEventListener(Event.RemotePause, () => {
@@ -38,13 +38,19 @@ export const playbackService = async () => {
     });
 };
 
-export const setupPlayer = async (): Promise<boolean> => {
-    if (isPlayerInitialized) {
-        return true;
+const doSetup = async (): Promise<boolean> => {
+    try {
+        await TrackPlayer.setupPlayer({ autoHandleInterruptions: true });
+    } catch (error: any) {
+        const message = String(error?.message ?? error);
+        // Already initialized (e.g. fast refresh / duplicate call) counts as success.
+        if (!/already/i.test(message)) {
+            console.error('Error setting up TrackPlayer:', error);
+            return false;
+        }
     }
 
     try {
-        await TrackPlayer.setupPlayer();
         await TrackPlayer.updateOptions({
             android: {
                 appKilledPlaybackBehavior: AppKilledPlaybackBehavior.ContinuePlayback,
@@ -73,12 +79,26 @@ export const setupPlayer = async (): Promise<boolean> => {
                 Capability.SeekTo,
             ],
         });
-        isPlayerInitialized = true;
-        return true;
     } catch (error) {
-        console.error('Error setting up TrackPlayer:', error);
-        return false;
+        // Player exists; options failing must not block playback.
+        console.warn('TrackPlayer.updateOptions failed:', error);
     }
+
+    return true;
+};
+
+// Single-flight setup: App startup and playTrack() share the same promise.
+// A failed setup clears the cache so a later call can retry.
+export const setupPlayer = (): Promise<boolean> => {
+    if (!setupPromise) {
+        setupPromise = doSetup().then((ok) => {
+            if (!ok) {
+                setupPromise = null;
+            }
+            return ok;
+        });
+    }
+    return setupPromise;
 };
 
 const toTrackPlayerItem = (track: UnifiedTrack): Track => ({
@@ -92,37 +112,48 @@ const toTrackPlayerItem = (track: UnifiedTrack): Track => ({
 });
 
 export const playTrack = async (track: UnifiedTrack, queueList?: UnifiedTrack[]) => {
-    const ready = await setupPlayer();
-    if (!ready) return;
+    try {
+        const ready = await setupPlayer();
+        if (!ready) return;
 
-    const store = usePlayerStore.getState();
-    const tracksToQueue = queueList && queueList.length > 0 ? queueList : [track];
-    const startIndex = Math.max(
-        0,
-        tracksToQueue.findIndex((t) => t.id === track.id)
-    );
+        const store = usePlayerStore.getState();
+        const tracksToQueue = queueList && queueList.length > 0 ? queueList : [track];
+        const startIndex = Math.max(
+            0,
+            tracksToQueue.findIndex((t) => t.id === track.id)
+        );
 
-    await TrackPlayer.reset();
-    await TrackPlayer.add(tracksToQueue.map(toTrackPlayerItem));
-    if (startIndex > 0) {
-        await TrackPlayer.skip(startIndex);
+        await TrackPlayer.reset();
+        await TrackPlayer.add(tracksToQueue.map(toTrackPlayerItem));
+        if (startIndex > 0) {
+            await TrackPlayer.skip(startIndex);
+        }
+        await TrackPlayer.play();
+
+        store.setQueue(tracksToQueue);
+        store.setCurrentTrack(track);
+        store.setIsPlaying(true);
+        await playbackTracker.onTrackStarted(track);
+    } catch (error) {
+        console.error('playTrack failed:', error);
     }
-    await TrackPlayer.play();
-
-    store.setQueue(tracksToQueue);
-    store.setCurrentTrack(track);
-    store.setIsPlaying(true);
-    await playbackTracker.onTrackStarted(track);
 };
 
 export const togglePlayPause = async () => {
-    const playbackState = await TrackPlayer.getPlaybackState();
-    if (playbackState.state === State.Playing) {
-        await TrackPlayer.pause();
-        usePlayerStore.getState().setIsPlaying(false);
-    } else {
-        await TrackPlayer.play();
-        usePlayerStore.getState().setIsPlaying(true);
+    try {
+        const ready = await setupPlayer();
+        if (!ready) return;
+
+        const playbackState = await TrackPlayer.getPlaybackState();
+        if (playbackState.state === State.Playing) {
+            await TrackPlayer.pause();
+            usePlayerStore.getState().setIsPlaying(false);
+        } else {
+            await TrackPlayer.play();
+            usePlayerStore.getState().setIsPlaying(true);
+        }
+    } catch (error) {
+        console.error('togglePlayPause failed:', error);
     }
 };
 
@@ -152,20 +183,32 @@ export const skipToPrevious = async () => {
             }
         }
     } catch {
-        await TrackPlayer.seekTo(0);
+        try {
+            await TrackPlayer.seekTo(0);
+        } catch {
+            // ignore
+        }
     }
 };
 
 export const seekTo = async (seconds: number) => {
-    await TrackPlayer.seekTo(seconds);
+    try {
+        await TrackPlayer.seekTo(seconds);
+    } catch (error) {
+        console.warn('seekTo failed:', error);
+    }
 };
 
 export const addTrackToQueue = async (track: UnifiedTrack) => {
-    const ready = await setupPlayer();
-    if (!ready) return;
+    try {
+        const ready = await setupPlayer();
+        if (!ready) return;
 
-    await TrackPlayer.add(toTrackPlayerItem(track));
-    usePlayerStore.getState().addToQueue(track);
+        await TrackPlayer.add(toTrackPlayerItem(track));
+        usePlayerStore.getState().addToQueue(track);
+    } catch (error) {
+        console.error('addTrackToQueue failed:', error);
+    }
 };
 
 export const applyRepeatMode = async (mode: RepeatMode) => {
@@ -174,9 +217,17 @@ export const applyRepeatMode = async (mode: RepeatMode) => {
         track: TPRepeatMode.Track,
         queue: TPRepeatMode.Queue,
     };
-    await TrackPlayer.setRepeatMode(map[mode]);
+    try {
+        await TrackPlayer.setRepeatMode(map[mode]);
+    } catch (error) {
+        console.warn('applyRepeatMode failed:', error);
+    }
 };
 
 export const setPlaybackRate = async (rate: number) => {
-    await TrackPlayer.setRate(rate);
+    try {
+        await TrackPlayer.setRate(rate);
+    } catch (error) {
+        console.warn('setPlaybackRate failed:', error);
+    }
 };

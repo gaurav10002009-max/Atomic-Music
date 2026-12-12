@@ -6,7 +6,8 @@
         "orientation": "portrait",
         "icon": "./assets/icon.png",
         "userInterfaceStyle": "dark",
-        "newArchEnabled": true,
+        "backgroundColor": "#000000",
+        "newArchEnabled": false,
         "splash": {
             "image": "./assets/splash.png",
             "resizeMode": "contain",
@@ -21,6 +22,7 @@
                 "foregroundImage": "./assets/adaptive-icon.png",
                 "backgroundColor": "#000000"
             },
+            "backgroundColor": "#000000",
             "package": "com.atomic.music",
             "permissions": [
                 "android.permission.INTERNET",
@@ -48,11 +50,6 @@
             ],
             "expo-media-library",
             "expo-sqlite"
-        ],
-        "extra": {
-            "eas": {
-                "projectId": "your-project-id"
-            }
-        }
+        ]
     }
 }
