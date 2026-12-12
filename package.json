@@ -15,8 +15,7 @@
         "axios": "^1.7.9",
         "expo": "~52.0.0",
         "expo-blur": "~14.0.0",
-        "expo-build-properties": "~0.13.2",
-        "expo-dev-client": "~5.0.0",
+        "expo-build-properties": "~14.0.0",
         "expo-file-system": "~18.0.0",
         "expo-linear-gradient": "~14.0.0",
         "expo-media-library": "~17.0.0",
@@ -40,3 +39,4 @@
     },
     "private": true
 }
+
