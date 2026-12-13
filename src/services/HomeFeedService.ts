@@ -1,10 +1,11 @@
-import { getSaavnLaunchData, SaavnAlbum, SaavnSong } from '../api/saavn';
-import { getYTCharts, getYTHomeBrowse, YTAlbum, YTTrack } from '../api/ytmusic';
+import { getSaavnLaunchData, getSaavnRecommendations, SaavnAlbum, SaavnSong } from '../api/saavn';
+import { getYTCharts, getYTHomeBrowse, getYTRadio, YTAlbum, YTTrack } from '../api/ytmusic';
 import { getCache, setCache } from '../db/queries/cache';
 import { providerRegistry } from '../providers/ProviderRegistry';
 import { UnifiedTrack } from '../providers/types';
-import { settle } from '../utils/async';
-import { decodeEntities, resizeArtwork } from '../utils/text';
+import { settle, withTimeout } from '../utils/async';
+import { decodeEntities, resizeArtwork, sameSong } from '../utils/text';
+import { getRecentlyPlayed, getTasteProfile, timeOfDayTitle } from './SmartMixService';
 
 export interface FeedShelf {
     id: string;
@@ -32,6 +33,8 @@ export interface EditorialPick {
     track?: UnifiedTrack;
     tracks?: UnifiedTrack[];
     album?: FeedAlbum;
+    /** Two-colour fallback shown behind / instead of artwork. */
+    gradient?: [string, string];
 }
 
 export interface HomeFeedData {
@@ -175,4 +178,161 @@ export const fetchHomeFeed = async (): Promise<HomeFeedData> => {
         await setCache(FEED_KEY, feed, FEED_TTL_MS);
     }
     return feed;
+};
+
+// ---------------------------------------------------------------------------
+// Personalised feed (zero API keys): built from the on-device taste profile,
+// then expanded with YouTube Music radio + JioSaavn recommendations.
+// ---------------------------------------------------------------------------
+
+export interface BecauseShelf {
+    id: string;
+    artist: string;
+    title: string;
+    tracks: UnifiedTrack[];
+}
+
+export interface PersonalFeed {
+    topPicks: EditorialPick[];
+    recent: UnifiedTrack[];
+    because: BecauseShelf[];
+}
+
+const PERSONAL_TTL_MS = 2 * 60 * 60 * 1000;
+const GRADIENTS: [string, string][] = [
+    ['#FF375F', '#5E2BFF'],
+    ['#FF9F0A', '#FF375F'],
+    ['#30D158', '#0A84FF'],
+    ['#BF5AF2', '#0A84FF'],
+    ['#FF453A', '#FF9F0A'],
+];
+
+const fetchRelated = async (seed: UnifiedTrack, limit = 20): Promise<UnifiedTrack[]> => {
+    let related: UnifiedTrack[] = [];
+    if (seed.providerId === 'ytmusic') {
+        const yt = await settle(withTimeout(getYTRadio(seed.providerTrackId, limit), 10000), [] as YTTrack[]);
+        related = yt.map(ytTrackToUnified);
+    } else if (seed.providerId === 'saavn') {
+        const sv = await settle(
+            withTimeout(getSaavnRecommendations(seed.providerTrackId, limit), 10000),
+            [] as SaavnSong[]
+        );
+        related = sv.map(saavnTrackToUnified);
+    }
+    if (related.length === 0) {
+        related = await settle(withTimeout(providerRegistry.getRelated(seed, limit), 12000), [] as UnifiedTrack[]);
+    }
+    return related;
+};
+
+const dedupe = (tracks: UnifiedTrack[], exclude: Set<string>, limit: number): UnifiedTrack[] => {
+    const out: UnifiedTrack[] = [];
+    for (const t of tracks) {
+        if (exclude.has(t.id) || out.some((o) => o.id === t.id || sameSong(o, t))) continue;
+        out.push(t);
+        if (out.length >= limit) break;
+    }
+    return out;
+};
+
+const interleave = (lists: UnifiedTrack[][]): UnifiedTrack[] => {
+    const out: UnifiedTrack[] = [];
+    const max = Math.max(0, ...lists.map((l) => l.length));
+    for (let i = 0; i < max; i++) for (const l of lists) if (l[i]) out.push(l[i]);
+    return out;
+};
+
+const firstArtwork = (tracks: UnifiedTrack[]) => tracks.find((t) => t.artworkUrl)?.artworkUrl;
+
+/**
+ * Live "Top Picks for You", "Replay: All Time", "Because you listened to [Artist]" and "Recently Played".
+ * Returns only the offline parts (recent) until the user has some listening history.
+ */
+export const buildPersonalFeed = async (): Promise<PersonalFeed> => {
+    const [recent, profile] = await Promise.all([getRecentlyPlayed(15), getTasteProfile()]);
+    if (profile.totalEvents === 0 || profile.topTracks.length === 0) {
+        return { topPicks: [], recent, because: [] };
+    }
+
+    const seeds = profile.topTracks.slice(0, 3);
+    const artists = profile.topArtists.slice(0, 2);
+    const key = `feed:personal:v1:${seeds.map((s) => s.id).join('|')}:${artists.map((a) => a.name).join('|')}`;
+
+    const picks: EditorialPick[] = [];
+    let gradientIndex = 0;
+    const nextGradient = () => GRADIENTS[gradientIndex++ % GRADIENTS.length];
+    const heard = profile.heardIds;
+
+    // 1) Made for You: radio / recommendations seeded by what you like right now (cached).
+    let madeForYou = await getCache<UnifiedTrack[]>(key);
+    if (!madeForYou) {
+        const lists = await Promise.all(seeds.map((seed) => fetchRelated(seed, 20)));
+        madeForYou = dedupe(interleave(lists), heard, 30);
+        if (madeForYou.length >= 5) await setCache(key, madeForYou, PERSONAL_TTL_MS);
+    }
+    if (madeForYou.length >= 5) {
+        picks.push({
+            id: 'pick-made-for-you',
+            eyebrow: 'Made for You',
+            title: 'Your Mix',
+            subtitle: 'New music picked for you',
+            artworkUrl: firstArtwork(madeForYou),
+            tracks: madeForYou,
+            gradient: nextGradient(),
+        });
+    }
+
+    // 2) Replay: All Time
+    if (profile.allTimeTracks.length >= 3) {
+        const replay = profile.allTimeTracks.slice(0, 30);
+        picks.push({
+            id: 'pick-replay-all-time',
+            eyebrow: 'Made for You',
+            title: 'Replay: All Time',
+            subtitle: 'Your all-time favourites',
+            artworkUrl: firstArtwork(replay),
+            tracks: replay,
+            gradient: nextGradient(),
+        });
+    }
+
+    // 3) Time-of-day mix
+    if (profile.timeOfDayTracks.length >= 3) {
+        const timed = profile.timeOfDayTracks.slice(0, 30);
+        picks.push({
+            id: 'pick-time-of-day',
+            eyebrow: 'Made for You',
+            title: timeOfDayTitle(),
+            subtitle: 'Based on when you listen',
+            artworkUrl: firstArtwork(timed),
+            tracks: timed,
+            gradient: nextGradient(),
+        });
+    }
+
+    // 4) Because you listened to [Artist]
+    const because: BecauseShelf[] = [];
+    for (const artist of artists) {
+        const seed =
+            profile.topTracks.find((t) => t.artist.toLowerCase().includes(artist.name.toLowerCase())) ?? seeds[0];
+        const related = dedupe(await fetchRelated(seed, 25), heard, 20);
+        if (related.length < 4) continue;
+        because.push({
+            id: `because-${artist.name}`,
+            artist: artist.name,
+            title: `Because you listened to ${artist.name}`,
+            tracks: related,
+        });
+        picks.push({
+            id: `pick-because-${artist.name}`,
+            eyebrow: 'Because you listened to',
+            title: artist.name,
+            subtitle: 'More like this',
+            artworkUrl: firstArtwork(related),
+            tracks: related,
+            gradient: nextGradient(),
+        });
+    }
+
+    return { topPicks: picks, recent, because };
 };

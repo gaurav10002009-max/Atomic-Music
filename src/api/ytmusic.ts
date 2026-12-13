@@ -428,6 +428,10 @@ export const getYTStream = async (videoId: string): Promise<YTStream | null> => 
         { context: { client }, videoId, contentCheckOk: true, racyCheckOk: true },
         { timeout: 8000, params: { prettyPrint: 'false' }, headers }
     );
+    const playability = res.data?.playabilityStatus;
+    if (playability && playability.status && playability.status !== 'OK') {
+        throw new Error(`${playability.status}${playability.reason ? `: ${playability.reason}` : ''}`);
+    }
     const formats: any[] = res.data?.streamingData?.adaptiveFormats ?? [];
     const mp4Audio = formats
         .filter((f) => typeof f?.url === 'string' && String(f?.mimeType).startsWith('audio/mp4'))
@@ -437,7 +441,7 @@ export const getYTStream = async (videoId: string): Promise<YTStream | null> => 
         formats
             .filter((f) => typeof f?.url === 'string' && String(f?.mimeType).startsWith('audio/'))
             .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0))[0];
-    if (!anyAudio) return null;
+    if (!anyAudio) throw new Error('no direct audio stream returned');
     return {
         url: anyAudio.url,
         userAgent: VR_USER_AGENT,

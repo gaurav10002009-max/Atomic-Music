@@ -12,7 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { Settings } from 'lucide-react-native';
-import { EditorialShelf, MixShelf, Shelf, ShelfCard } from '../components/home/Shelf';
+import { EditorialShelf, Shelf, ShelfCard } from '../components/home/Shelf';
 import { useTheme } from '../hooks/useTheme';
 import { UnifiedTrack } from '../providers/types';
 import { playTrack } from '../services/AudioPlayerService';
@@ -21,11 +21,15 @@ import {
     FeedAlbum,
     FeedShelf,
     HomeFeedData,
+    PersonalFeed,
+    buildPersonalFeed,
     fetchHomeFeed,
     loadCachedFeed,
 } from '../services/HomeFeedService';
-import { SmartMix, buildDiscoveryMix, buildLocalMixes, getRecentlyPlayed } from '../services/SmartMixService';
+import { getRecentlyPlayed } from '../services/SmartMixService';
 import { prefetchStreams } from '../services/StreamResolver';
+
+const MAX_TOP_PICKS = 8;
 
 const trackCards = (tracks: UnifiedTrack[], list: UnifiedTrack[]): ShelfCard[] =>
     tracks.map((t) => ({
@@ -39,19 +43,18 @@ const trackCards = (tracks: UnifiedTrack[], list: UnifiedTrack[]): ShelfCard[] =
 const HomeScreen = () => {
     const navigation = useNavigation<any>();
     const theme = useTheme();
-    const [topPicks, setTopPicks] = useState<EditorialPick[]>([]);
+    const [editorialPicks, setEditorialPicks] = useState<EditorialPick[]>([]);
     const [popularAlbums, setPopularAlbums] = useState<FeedAlbum[]>([]);
     const [shelves, setShelves] = useState<FeedShelf[]>([]);
     const [recent, setRecent] = useState<UnifiedTrack[]>([]);
-    const [localMixes, setLocalMixes] = useState<SmartMix[]>([]);
-    const [discovery, setDiscovery] = useState<SmartMix | null>(null);
+    const [personal, setPersonal] = useState<PersonalFeed | null>(null);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const [failed, setFailed] = useState(false);
     const mounted = useRef(true);
 
     const applyFeed = (feed: HomeFeedData) => {
-        setTopPicks(feed.topPicks ?? []);
+        setEditorialPicks(feed.topPicks ?? []);
         setPopularAlbums(feed.popularAlbums ?? []);
         setShelves(feed.shelves ?? []);
     };
@@ -70,13 +73,21 @@ const HomeScreen = () => {
         }
     }, []);
 
+    // Reshapes the Home screen from the listening history every time the tab gains focus.
     const loadPersonal = useCallback(async () => {
-        const [recents, mixes] = await Promise.all([getRecentlyPlayed(12), buildLocalMixes()]);
+        const recents = await getRecentlyPlayed(15);
         if (!mounted.current) return;
         setRecent(recents);
-        setLocalMixes(mixes);
-        const disc = await buildDiscoveryMix();
-        if (mounted.current) setDiscovery(disc);
+        try {
+            const feed = await buildPersonalFeed();
+            if (!mounted.current) return;
+            setPersonal(feed);
+            setRecent(feed.recent);
+            const firstMix = feed.topPicks[0]?.tracks;
+            if (firstMix?.length) prefetchStreams(firstMix.slice(0, 2));
+        } catch (error) {
+            console.warn('[home] personal feed failed:', error);
+        }
     }, []);
 
     useEffect(() => {
@@ -120,24 +131,27 @@ const HomeScreen = () => {
             album,
         });
 
-    const openMix = (mix: SmartMix) =>
-        navigation.navigate('PlaylistDetail', {
-            title: mix.title,
-            description: mix.subtitle,
-            tracks: mix.tracks,
-        });
+    const openTracks = (title: string, description: string, tracks: UnifiedTrack[]) =>
+        navigation.navigate('PlaylistDetail', { title, description, tracks });
 
-    const topPickCards: ShelfCard[] = topPicks.map((p) => ({
+    const pickToCard = (p: EditorialPick): ShelfCard => ({
         key: p.id,
         eyebrow: p.eyebrow,
         title: p.title,
         subtitle: p.subtitle,
         artworkUrl: p.artworkUrl,
+        gradient: p.gradient,
         onPress: () => {
             if (p.album) openAlbum(p.album);
             else if (p.track) void playTrack(p.track, p.tracks);
+            else if (p.tracks?.length) openTracks(p.title, p.subtitle, p.tracks);
         },
-    }));
+    });
+
+    // Personal picks first (Made for You / Replay / Because you listened to ...), editorial picks fill the rest.
+    const topPickCards: ShelfCard[] = [...(personal?.topPicks ?? []), ...editorialPicks]
+        .slice(0, MAX_TOP_PICKS)
+        .map(pickToCard);
 
     const albumCards: ShelfCard[] = popularAlbums.map((a) => ({
         key: a.id,
@@ -147,14 +161,17 @@ const HomeScreen = () => {
         onPress: () => openAlbum(a),
     }));
 
-    const mixes = discovery ? [...localMixes, discovery] : localMixes;
-    const mixCards: ShelfCard[] = mixes.map((m) => ({
-        key: m.id,
-        title: m.title,
-        subtitle: m.subtitle,
-        artworkUrl: m.artworkUrl,
-        onPress: () => openMix(m),
+    const trending = shelves.find((s) => s.id === 'trending');
+    const playlistShelves = shelves.filter((s) => s.id !== 'trending' && s.tracks.length > 0);
+    const playlistCards: ShelfCard[] = playlistShelves.map((s) => ({
+        key: s.id,
+        title: s.title,
+        subtitle: `${s.tracks.length} songs`,
+        artworkUrl: s.tracks.find((t) => t.artworkUrl)?.artworkUrl,
+        onPress: () => openTracks(s.title, `${s.tracks.length} songs`, s.tracks),
     }));
+
+    const empty = shelves.length === 0 && editorialPicks.length === 0 && !personal?.topPicks.length;
 
     return (
         <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]} edges={['top']}>
@@ -163,17 +180,16 @@ const HomeScreen = () => {
                 showsVerticalScrollIndicator={false}
                 contentContainerStyle={styles.content}
                 refreshControl={
-                    <RefreshControl
-                        refreshing={refreshing}
-                        onRefresh={onRefresh}
-                        tintColor={theme.textSecondary}
-                    />
+                    <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.textSecondary} />
                 }
             >
                 <View style={styles.header}>
                     <Text style={[styles.title, { color: theme.textPrimary }]}>Home</Text>
                     <Pressable
-                        style={[styles.settingsButton, { backgroundColor: theme.surface }]}
+                        style={[
+                            styles.settingsButton,
+                            { backgroundColor: theme.surface, borderColor: theme.divider },
+                        ]}
                         onPress={() => navigation.navigate('Settings')}
                         hitSlop={8}
                     >
@@ -182,17 +198,39 @@ const HomeScreen = () => {
                 </View>
 
                 <EditorialShelf title="Top Picks for You" cards={topPickCards} />
-                {recent.length > 0 && <Shelf title="Recently Played" cards={trackCards(recent, recent)} />}
-                <MixShelf title="Made For You" cards={mixCards} />
-                <Shelf title="Popular Albums" cards={albumCards} />
-                {shelves.map((shelf) => (
-                    <Shelf key={shelf.id} title={shelf.title} cards={trackCards(shelf.tracks, shelf.tracks)} />
+                <Shelf
+                    title="Recently Played"
+                    cards={trackCards(recent, recent)}
+                    onPressTitle={recent.length ? () => openTracks('Recently Played', 'Your listening history', recent) : undefined}
+                />
+                {(personal?.because ?? []).map((b) => (
+                    <Shelf
+                        key={b.id}
+                        title={b.title}
+                        cards={trackCards(b.tracks, b.tracks)}
+                        onPressTitle={() => openTracks(b.title, 'More like this', b.tracks)}
+                    />
                 ))}
-
-                {loading && shelves.length === 0 && topPicks.length === 0 && (
-                    <ActivityIndicator style={styles.loader} color={theme.accent} />
+                <Shelf title="Popular Albums" cards={albumCards} />
+                <Shelf
+                    title="Featured Playlists"
+                    cards={playlistCards}
+                    onPressTitle={
+                        playlistShelves[0]
+                            ? () => openTracks(playlistShelves[0].title, `${playlistShelves[0].tracks.length} songs`, playlistShelves[0].tracks)
+                            : undefined
+                    }
+                />
+                {trending && (
+                    <Shelf
+                        title={trending.title}
+                        cards={trackCards(trending.tracks, trending.tracks)}
+                        onPressTitle={() => openTracks(trending.title, `${trending.tracks.length} songs`, trending.tracks)}
+                    />
                 )}
-                {!loading && failed && shelves.length === 0 && topPicks.length === 0 && (
+
+                {loading && empty && <ActivityIndicator style={styles.loader} color={theme.accent} />}
+                {!loading && failed && empty && (
                     <Text style={[styles.message, { color: theme.textSecondary }]}>
                         Couldn't reach the music services. Check your connection and pull down to retry.
                     </Text>
@@ -212,13 +250,14 @@ const styles = StyleSheet.create({
         paddingHorizontal: 20,
         paddingTop: 12,
     },
-    title: { fontSize: 34, fontWeight: '800', letterSpacing: -0.6 },
+    title: { fontSize: 38, fontWeight: '900', letterSpacing: -1 },
     settingsButton: {
-        width: 38,
-        height: 38,
-        borderRadius: 19,
+        width: 42,
+        height: 42,
+        borderRadius: 21,
         alignItems: 'center',
         justifyContent: 'center',
+        borderWidth: StyleSheet.hairlineWidth,
     },
     loader: { marginTop: 60 },
     message: { fontSize: 15, textAlign: 'center', marginTop: 60, paddingHorizontal: 40 },

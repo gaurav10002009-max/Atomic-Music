@@ -6,7 +6,14 @@ import { attachPlaybackHandlers, playbackService } from './playbackService';
 import { applyRepeatMode } from './playerControls';
 import { appendTracks, ensureUpNext, resetRadio } from './RadioService';
 import { getGeneration, runQueueTask, syncStoreFromPlayer, toQueueItem } from './playerQueue';
-import { invalidateStream, resolveStream } from './StreamResolver';
+import { startPlaybackTracking } from './PlaybackTrackerService';
+import {
+    ResolvedStream,
+    getStreamSource,
+    invalidateStream,
+    resolveFallbackStream,
+    resolveStreamDetailed,
+} from './StreamResolver';
 
 export { playbackService };
 export {
@@ -22,6 +29,30 @@ export {
 } from './playerControls';
 
 let setupPromise: Promise<boolean> | null = null;
+
+/** Visible failure feedback: nothing in the player fails silently. */
+const notify = (message: string) => {
+    console.warn(`[player] ${message}`);
+    if (Platform.OS === 'android') ToastAndroid.show(message, ToastAndroid.LONG);
+};
+
+const describePlaybackError = (event: unknown): string => {
+    const e = event as { message?: string; code?: string } | undefined;
+    const parts = [e?.message, e?.code].filter((p): p is string => typeof p === 'string' && p.length > 0);
+    return parts.length > 0 ? parts.join(' / ') : 'unknown playback error';
+};
+
+/** Queue item with the stream's own User-Agent (required for ANDROID_VR googlevideo URLs). */
+const queueItemFor = (track: UnifiedTrack, stream: ResolvedStream) => {
+    const item = toQueueItem(track, stream);
+    return {
+        ...item,
+        headers: stream.userAgent
+            ? { ...(item.headers ?? {}), 'User-Agent': stream.userAgent }
+            : item.headers,
+        userAgent: stream.userAgent ?? item.userAgent,
+    };
+};
 let errorRecoveryAttached = false;
 let lastRecoveredId: string | null = null;
 
@@ -29,43 +60,52 @@ const attachPlaybackErrorRecovery = () => {
     if (errorRecoveryAttached) return;
     errorRecoveryAttached = true;
 
-    TrackPlayer.addEventListener(Event.PlaybackError, async () => {
-        const store = usePlayerStore.getState();
-        const active = store.currentTrack;
-        if (!active || lastRecoveredId === active.id) return;
+    TrackPlayer.addEventListener(Event.PlaybackError, async (event) => {
+        const reason = describePlaybackError(event);
+        const active = usePlayerStore.getState().currentTrack;
+        if (!active) {
+            notify(`Playback error: ${reason}`);
+            return;
+        }
+        if (lastRecoveredId === active.id) {
+            // The fallback source failed as well.
+            notify(`Couldn't play "${active.title}": ${reason}`);
+            usePlayerStore.getState().setIsPlaying(false);
+            return;
+        }
         lastRecoveredId = active.id;
 
         try {
+            const failedSource = getStreamSource(active.id);
             await invalidateStream(active);
-            const fallback = await resolveStream(active, { force: true });
-            if (!fallback) return;
+            // YouTube failed -> decrypted JioSaavn match immediately (and vice versa).
+            const { stream: fallback, reasons } = await resolveFallbackStream(active, failedSource);
+            if (!fallback) {
+                notify(`Couldn't play "${active.title}": ${[reason, ...reasons].join('; ')}`);
+                usePlayerStore.getState().setIsPlaying(false);
+                return;
+            }
 
             const gen = getGeneration();
             await runQueueTask(async () => {
                 if (gen !== getGeneration()) return;
                 const activeIndex = await TrackPlayer.getActiveTrackIndex();
                 const queue = await TrackPlayer.getQueue();
-                const baseItem = toQueueItem(active, fallback);
-                const trackWithHeaders = {
-                    ...baseItem,
-                    headers: fallback.userAgent
-                        ? { ...(baseItem.headers ?? {}), 'User-Agent': fallback.userAgent }
-                        : baseItem.headers,
-                    userAgent: fallback.userAgent ?? baseItem.userAgent,
-                };
+                const item = queueItemFor(active, fallback);
                 if (activeIndex !== undefined && activeIndex >= 0 && activeIndex < queue.length) {
                     await TrackPlayer.remove(activeIndex);
-                    await TrackPlayer.add(trackWithHeaders, activeIndex);
+                    await TrackPlayer.add(item, activeIndex);
                     await TrackPlayer.skip(activeIndex);
                 } else {
                     await TrackPlayer.reset();
-                    await TrackPlayer.add(trackWithHeaders);
+                    await TrackPlayer.add(item);
                 }
                 await TrackPlayer.play();
             });
             await syncStoreFromPlayer();
         } catch (err) {
-            console.warn('[player] error recovery failed:', err);
+            notify(`Couldn't play "${active.title}": ${reason} (recovery failed: ${String((err as any)?.message ?? err)})`);
+            usePlayerStore.getState().setIsPlaying(false);
         }
     });
 };
@@ -115,6 +155,7 @@ const doSetup = async (): Promise<boolean> => {
 
     attachPlaybackHandlers();
     attachPlaybackErrorRecovery();
+    startPlaybackTracking();
     await applyRepeatMode(usePlayerStore.getState().repeatMode);
     return true;
 };
@@ -127,11 +168,6 @@ export const setupPlayer = (): Promise<boolean> => {
         });
     }
     return setupPromise;
-};
-
-const notify = (message: string) => {
-    if (Platform.OS === 'android') ToastAndroid.show(message, ToastAndroid.SHORT);
-    else console.warn(message);
 };
 
 const tracksAfter = (track: UnifiedTrack, list?: UnifiedTrack[]): UnifiedTrack[] => {
@@ -158,19 +194,25 @@ export const playTrack = async (track: UnifiedTrack, queueList?: UnifiedTrack[])
         const following = tracksAfter(track, queueList);
         const candidates = [track, ...following.slice(0, 2)];
         let chosen: UnifiedTrack | null = null;
-        let stream = null;
+        let stream: ResolvedStream | null = null;
+        const failures: string[] = [];
         for (const candidate of candidates) {
-            stream = await resolveStream(candidate);
+            const result = await resolveStreamDetailed(candidate);
             if (gen !== getGeneration()) return;
-            if (stream) {
+            if (result.stream) {
                 chosen = candidate;
+                stream = result.stream;
                 break;
             }
+            failures.push(`"${candidate.title}": ${result.reasons.join('; ') || 'no playable source'}`);
         }
         if (!chosen || !stream) {
-            notify(`Couldn't play "${track.title}"`);
+            notify(`Couldn't play ${failures[0] ?? `"${track.title}"`}`);
             usePlayerStore.getState().setIsPlaying(false);
             return;
+        }
+        if (chosen.id !== track.id && failures.length > 0) {
+            notify(`Skipped ${failures[0]}`);
         }
 
         const resolved = stream;
@@ -178,14 +220,7 @@ export const playTrack = async (track: UnifiedTrack, queueList?: UnifiedTrack[])
         await runQueueTask(async () => {
             if (gen !== getGeneration()) return;
             await TrackPlayer.reset();
-            const item = toQueueItem(first, resolved);
-            await TrackPlayer.add({
-                ...item,
-                headers: resolved.userAgent
-                    ? { ...(item.headers ?? {}), 'User-Agent': resolved.userAgent }
-                    : item.headers,
-                userAgent: resolved.userAgent ?? item.userAgent,
-            });
+            await TrackPlayer.add(queueItemFor(first, resolved));
             await applyRepeatMode(usePlayerStore.getState().repeatMode);
             await TrackPlayer.play();
         });
@@ -197,6 +232,7 @@ export const playTrack = async (track: UnifiedTrack, queueList?: UnifiedTrack[])
             .catch((error) => console.warn('[player] background queueing failed:', error));
     } catch (error) {
         console.error('[player] playTrack failed:', error);
+        notify(`Couldn't play "${track.title}": ${String((error as any)?.message ?? error)}`);
         usePlayerStore.getState().setIsPlaying(false);
     }
 };

@@ -1,4 +1,5 @@
 import axios from 'axios';
+import CryptoJS from 'crypto-js';
 import { decodeEntities, resizeArtwork } from '../utils/text';
 
 const API_URL = 'https://www.jiosaavn.com/api.php';
@@ -7,7 +8,10 @@ const BASE_PARAMS = { _format: 'json', _marker: '0', api_version: '4', ctx: 'web
 /** "Trending Today" editorial playlist. */
 export const TRENDING_PLAYLIST_TOKEN = '8MT-LQlP35c_';
 
-export type SaavnBitrate = '320' | '128' | '64' | '32';
+export type SaavnBitrate = '320' | '160' | '96';
+
+/** JioSaavn's public DES key for `encrypted_media_url`. */
+const DES_KEY = '38346591';
 
 export interface SaavnArtist {
     id?: string;
@@ -220,17 +224,41 @@ export const getSaavnRadio = async (songId: string, limit = 25): Promise<SaavnSo
     return asSongs(items.map((it: any) => it?.song ?? it)).slice(0, limit);
 };
 
-/** Exchange the encrypted media URL for a signed CDN URL at the requested bitrate. */
+/**
+ * Locally decrypts JioSaavn's `encrypted_media_url` (DES-ECB, PKCS7, base64 input, key 38346591).
+ * Returns the base preview CDN URL, or null when the payload is invalid.
+ */
+export const decryptSaavnMediaUrl = (encrypted: string): string | null => {
+    try {
+        const raw = encrypted.includes('%') ? decodeURIComponent(encrypted) : encrypted;
+        const key = CryptoJS.enc.Utf8.parse(DES_KEY);
+        const params = CryptoJS.lib.CipherParams.create({
+            ciphertext: CryptoJS.enc.Base64.parse(raw.trim().replace(/ /g, '+')),
+        });
+        const out = CryptoJS.DES.decrypt(params, key, {
+            mode: CryptoJS.mode.ECB,
+            padding: CryptoJS.pad.Pkcs7,
+        });
+        const url = out.toString(CryptoJS.enc.Utf8).trim();
+        return url.startsWith('http') ? url : null;
+    } catch {
+        return null;
+    }
+};
+
+/** Rewrites a decrypted preview URL into a permanent `aac.saavncdn.com/..._<bitrate>.mp4` URL. */
+export const buildSaavnCdnUrl = (decryptedUrl: string, bitrate: SaavnBitrate): string =>
+    decryptedUrl
+        .replace(/^http:\/\//, 'https://')
+        .replace('preview.saavncdn.com', 'aac.saavncdn.com')
+        .replace(/_(?:12|48|96|160|320)(?:_p)?\.mp4/, `_${bitrate}.mp4`);
+
+/** Direct, permanent CDN URL for an encrypted media URL at the requested bitrate (no network call). */
 export const getSaavnStreamUrl = async (
     encryptedMediaUrl: string,
     bitrate: SaavnBitrate,
-    songId?: string
+    _songId?: string
 ): Promise<string | null> => {
-    const data = await call('song.generateAuthToken', {
-        url: encryptedMediaUrl,
-        bitrate,
-        pid: songId,
-    });
-    const url = data?.auth_url;
-    return typeof url === 'string' && url.startsWith('http') ? url : null;
+    const decrypted = decryptSaavnMediaUrl(encryptedMediaUrl);
+    return decrypted ? buildSaavnCdnUrl(decrypted, bitrate) : null;
 };

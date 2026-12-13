@@ -1,7 +1,12 @@
 import axios from 'axios';
 import * as FileSystem from 'expo-file-system';
 import { getYTStream } from '../api/ytmusic';
-import { SaavnBitrate, getSaavnSongsByIds, getSaavnStreamUrl } from '../api/saavn';
+import {
+    SaavnBitrate,
+    buildSaavnCdnUrl,
+    decryptSaavnMediaUrl,
+    getSaavnSongsByIds,
+} from '../api/saavn';
 import { deleteCache, getCache, setCache } from '../db/queries/cache';
 import { getStoredLocalPath } from '../db/queries/tracks';
 import { saavnProvider } from '../providers/SaavnProvider';
@@ -10,11 +15,19 @@ import { ytMusicProvider } from '../providers/YTMusicProvider';
 import { AudioQuality, usePreferencesStore } from '../store/preferencesStore';
 import { mapLimit } from '../utils/async';
 
+export type StreamSource = 'offline' | 'saavn' | 'ytmusic';
+
 export interface ResolvedStream {
     url: string;
     userAgent?: string;
     bitrate?: number;
-    source: 'offline' | 'saavn' | 'ytmusic';
+    source: StreamSource;
+}
+
+export interface ResolveResult {
+    stream: ResolvedStream | null;
+    /** Human readable reasons collected while trying providers (shown in the failure toast). */
+    reasons: string[];
 }
 
 interface CacheEntry {
@@ -23,16 +36,30 @@ interface CacheEntry {
 }
 
 const DEFAULT_TTL_MS = 45 * 60 * 1000;
+const SAAVN_TTL_MS = 12 * 60 * 60 * 1000; // CDN links are permanent; this only bounds the cache
 const MAX_TTL_MS = 5 * 60 * 60 * 1000;
 const SAFETY_MARGIN_MS = 5 * 60 * 1000;
 
 const memory = new Map<string, CacheEntry>();
-const inflight = new Map<string, Promise<ResolvedStream | null>>();
+const inflight = new Map<string, Promise<ResolveResult>>();
+const sourceByTrack = new Map<string, StreamSource>();
 
-const cacheKey = (track: UnifiedTrack, quality: AudioQuality) => `stream:v2:${track.id}:${quality}`;
+const cacheKey = (track: UnifiedTrack, quality: AudioQuality) => `stream:v3:${track.id}:${quality}`;
 
-const ttlFor = (url: string): number => {
-    const match = url.match(/[?&](?:expires?|exp)=(\d{9,11})/i);
+const errMsg = (error: unknown): string => {
+    const e = error as any;
+    const status = e?.response?.status;
+    if (status) return `HTTP ${status}`;
+    const message = String(e?.message ?? e ?? 'unknown error');
+    return message.length > 120 ? `${message.slice(0, 117)}...` : message;
+};
+
+/** Which provider produced the stream that is (or was last) loaded for this track. */
+export const getStreamSource = (trackId: string): StreamSource | undefined => sourceByTrack.get(trackId);
+
+const ttlFor = (stream: ResolvedStream): number => {
+    if (stream.source === 'saavn') return SAAVN_TTL_MS;
+    const match = stream.url.match(/[?&](?:expires?|exp)=(\d{9,11})/i);
     if (match) {
         const msLeft = Number(match[1]) * 1000 - Date.now() - SAFETY_MARGIN_MS;
         return Math.max(0, Math.min(msLeft, MAX_TTL_MS));
@@ -40,10 +67,11 @@ const ttlFor = (url: string): number => {
     return DEFAULT_TTL_MS;
 };
 
+/** high -> 320 kbps, medium -> 160 kbps, low -> 96 kbps (each falls back to the next lower one). */
 const bitrateOrder = (quality: AudioQuality, has320: boolean | undefined): SaavnBitrate[] => {
-    if (quality === 'low') return ['64', '32'];
-    if (quality === 'medium') return ['128', '64'];
-    return has320 === false ? ['128', '64'] : ['320', '128'];
+    if (quality === 'low') return ['96'];
+    if (quality === 'medium') return ['160', '96'];
+    return has320 === false ? ['160', '96'] : ['320', '160', '96'];
 };
 
 const getOfflineUri = async (track: UnifiedTrack): Promise<string | null> => {
@@ -57,134 +85,211 @@ const getOfflineUri = async (track: UnifiedTrack): Promise<string | null> => {
     }
 };
 
-const verifyStreamUrl = async (url: string, userAgent?: string): Promise<boolean> => {
+/**
+ * JioSaavn CDN probe. Only a definite "this file does not exist / is forbidden" answer rejects a bitrate;
+ * network hiccups are treated as "unknown" so a flaky connection never blocks playback.
+ */
+const saavnUrlExists = async (url: string): Promise<boolean> => {
     try {
-        const res = await axios.get(url, {
-            timeout: 3500,
-            responseType: 'arraybuffer',
-            headers: {
-                ...(userAgent ? { 'User-Agent': userAgent } : {}),
-                Range: 'bytes=0-1',
-            },
-            validateStatus: (status) => status >= 200 && status < 400,
-        });
-        return res.status >= 200 && res.status < 400;
+        const res = await axios.head(url, { timeout: 4000, validateStatus: () => true });
+        return ![403, 404, 410].includes(res.status);
     } catch {
-        return false;
+        return true;
     }
 };
 
-const resolveSaavn = async (track: UnifiedTrack, quality: AudioQuality): Promise<ResolvedStream | null> => {
+const resolveSaavn = async (
+    track: UnifiedTrack,
+    quality: AudioQuality,
+    reasons: string[]
+): Promise<ResolvedStream | null> => {
     let encrypted = track.encryptedMediaUrl;
     let has320 = track.hasHighQuality;
     if (!encrypted) {
-        const [song] = await getSaavnSongsByIds([track.providerTrackId]);
-        encrypted = song?.more_info?.encrypted_media_url ?? song?.encrypted_media_url;
-        has320 = song?.more_info?.['320kbps'] === 'true';
-    }
-    if (!encrypted) return null;
-    for (const bitrate of bitrateOrder(quality, has320)) {
         try {
-            const url = await getSaavnStreamUrl(encrypted, bitrate, track.providerTrackId);
-            if (url) return { url, bitrate: Number(bitrate), source: 'saavn' };
-        } catch {
-            // try the next lower bitrate
+            const [song] = await getSaavnSongsByIds([track.providerTrackId]);
+            encrypted = song?.more_info?.encrypted_media_url ?? song?.encrypted_media_url;
+            has320 = song?.more_info?.['320kbps'] === 'true';
+        } catch (error) {
+            reasons.push(`JioSaavn lookup failed (${errMsg(error)})`);
+            return null;
         }
     }
+    if (!encrypted) {
+        reasons.push('JioSaavn has no media URL for this song');
+        return null;
+    }
+    const decrypted = decryptSaavnMediaUrl(encrypted);
+    if (!decrypted) {
+        reasons.push('JioSaavn media URL could not be decrypted');
+        return null;
+    }
+    for (const bitrate of bitrateOrder(quality, has320)) {
+        const url = buildSaavnCdnUrl(decrypted, bitrate);
+        if (await saavnUrlExists(url)) return { url, bitrate: Number(bitrate), source: 'saavn' };
+    }
+    reasons.push('JioSaavn has no playable bitrate for this song');
     return null;
 };
 
 const resolveViaSaavnMatch = async (
     track: UnifiedTrack,
-    quality: AudioQuality
+    quality: AudioQuality,
+    reasons: string[]
 ): Promise<ResolvedStream | null> => {
     try {
         const match = await saavnProvider.findMatch(track);
-        return match ? await resolveSaavn(match, quality) : null;
-    } catch {
+        if (!match) {
+            reasons.push('no JioSaavn match found');
+            return null;
+        }
+        return await resolveSaavn(match, quality, reasons);
+    } catch (error) {
+        reasons.push(`JioSaavn match failed (${errMsg(error)})`);
         return null;
     }
 };
 
-const resolveYouTube = async (videoId: string): Promise<ResolvedStream | null> => {
+/** ANDROID_VR resolution. No pre-flight request: googlevideo URLs are handed straight to the player with the VR User-Agent. */
+const resolveYouTube = async (videoId: string, reasons: string[]): Promise<ResolvedStream | null> => {
     try {
         const stream = await getYTStream(videoId);
-        if (!stream) return null;
-        // Guard against 403 Forbidden before TrackPlayer loads the URL
-        const reachable = await verifyStreamUrl(stream.url, stream.userAgent);
-        if (!reachable) return null;
+        if (!stream) {
+            reasons.push('YouTube returned no stream');
+            return null;
+        }
         return {
             url: stream.url,
             userAgent: stream.userAgent,
             bitrate: stream.bitrate,
             source: 'ytmusic',
         };
-    } catch {
+    } catch (error) {
+        reasons.push(`YouTube failed (${errMsg(error)})`);
         return null;
     }
 };
 
-const resolveViaYouTubeMatch = async (track: UnifiedTrack): Promise<ResolvedStream | null> => {
+const resolveViaYouTubeMatch = async (
+    track: UnifiedTrack,
+    reasons: string[]
+): Promise<ResolvedStream | null> => {
     try {
         const match = await ytMusicProvider.findMatch(track);
-        return match ? await resolveYouTube(match.providerTrackId) : null;
-    } catch {
+        if (!match) {
+            reasons.push('no YouTube match found');
+            return null;
+        }
+        return await resolveYouTube(match.providerTrackId, reasons);
+    } catch (error) {
+        reasons.push(`YouTube match failed (${errMsg(error)})`);
         return null;
     }
 };
 
 const resolveUncached = async (
     track: UnifiedTrack,
-    quality: AudioQuality
+    quality: AudioQuality,
+    reasons: string[]
 ): Promise<ResolvedStream | null> => {
     if (track.providerId === 'ytmusic') {
-        // Try ANDROID_VR Innertube client first; if it fails or 403s, fall back to JioSaavn match
-        return (await resolveYouTube(track.providerTrackId)) ?? (await resolveViaSaavnMatch(track, quality));
+        // ANDROID_VR first; on any failure go straight to the decrypted JioSaavn match.
+        return (
+            (await resolveYouTube(track.providerTrackId, reasons)) ??
+            (await resolveViaSaavnMatch(track, quality, reasons))
+        );
     }
     if (track.providerId === 'saavn') {
-        return (await resolveSaavn(track, quality)) ?? (await resolveViaYouTubeMatch(track));
+        return (await resolveSaavn(track, quality, reasons)) ?? (await resolveViaYouTubeMatch(track, reasons));
     }
-    return (await resolveViaSaavnMatch(track, quality)) ?? (await resolveViaYouTubeMatch(track));
+    return (
+        (await resolveViaSaavnMatch(track, quality, reasons)) ?? (await resolveViaYouTubeMatch(track, reasons))
+    );
 };
 
-export const resolveStream = async (
+const remember = (track: UnifiedTrack, quality: AudioQuality, stream: ResolvedStream) => {
+    sourceByTrack.set(track.id, stream.source);
+    const key = cacheKey(track, quality);
+    const ttl = ttlFor(stream);
+    if (ttl > 60 * 1000) {
+        memory.set(key, { stream, expiresAt: Date.now() + ttl });
+        void setCache(key, stream, ttl);
+    }
+};
+
+export const resolveStreamDetailed = async (
     track: UnifiedTrack,
     options: { force?: boolean } = {}
-): Promise<ResolvedStream | null> => {
+): Promise<ResolveResult> => {
     const offline = await getOfflineUri(track);
-    if (offline && !options.force) return { url: offline, source: 'offline' };
+    if (offline && !options.force) {
+        sourceByTrack.set(track.id, 'offline');
+        return { stream: { url: offline, source: 'offline' }, reasons: [] };
+    }
 
     const quality = usePreferencesStore.getState().audioQuality;
     const key = cacheKey(track, quality);
 
     if (!options.force) {
         const hit = memory.get(key);
-        if (hit && hit.expiresAt > Date.now()) return hit.stream;
+        if (hit && hit.expiresAt > Date.now()) {
+            sourceByTrack.set(track.id, hit.stream.source);
+            return { stream: hit.stream, reasons: [] };
+        }
         const stored = await getCache<ResolvedStream>(key);
         if (stored) {
             memory.set(key, { stream: stored, expiresAt: Date.now() + DEFAULT_TTL_MS / 2 });
-            return stored;
+            sourceByTrack.set(track.id, stored.source);
+            return { stream: stored, reasons: [] };
         }
     }
 
     const pending = inflight.get(key);
     if (pending) return pending;
 
-    const job = (async () => {
-        const stream = await resolveUncached(track, quality);
-        if (stream) {
-            const ttl = ttlFor(stream.url);
-            if (ttl > 60 * 1000) {
-                memory.set(key, { stream, expiresAt: Date.now() + ttl });
-                void setCache(key, stream, ttl);
-            }
-        }
-        return stream;
+    const job = (async (): Promise<ResolveResult> => {
+        const reasons: string[] = [];
+        const stream = await resolveUncached(track, quality, reasons);
+        if (stream) remember(track, quality, stream);
+        return { stream, reasons };
     })().finally(() => {
         inflight.delete(key);
     });
     inflight.set(key, job);
     return job;
+};
+
+export const resolveStream = async (
+    track: UnifiedTrack,
+    options: { force?: boolean } = {}
+): Promise<ResolvedStream | null> => (await resolveStreamDetailed(track, options)).stream;
+
+/**
+ * Used after a PlaybackError: skips the provider that just failed and goes straight to the other one
+ * (YouTube failed -> decrypted JioSaavn match; JioSaavn failed -> YouTube).
+ */
+export const resolveFallbackStream = async (
+    track: UnifiedTrack,
+    failed: StreamSource | undefined
+): Promise<ResolveResult> => {
+    const reasons: string[] = [];
+    const quality = usePreferencesStore.getState().audioQuality;
+    let stream: ResolvedStream | null = null;
+
+    if (failed !== 'saavn') {
+        stream =
+            track.providerId === 'saavn'
+                ? await resolveSaavn(track, quality, reasons)
+                : await resolveViaSaavnMatch(track, quality, reasons);
+    }
+    if (!stream && failed !== 'ytmusic') {
+        stream =
+            track.providerId === 'ytmusic'
+                ? await resolveYouTube(track.providerTrackId, reasons)
+                : await resolveViaYouTubeMatch(track, reasons);
+    }
+    if (stream) remember(track, quality, stream);
+    return { stream, reasons };
 };
 
 export const invalidateStream = async (track: UnifiedTrack): Promise<void> => {

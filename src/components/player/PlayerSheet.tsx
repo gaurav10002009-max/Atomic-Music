@@ -31,7 +31,7 @@ import {
     SkipBack,
     SkipForward,
 } from 'lucide-react-native';
-import SyncedLyricsView from '../lyrics/SyncedLyricsView';
+import LeftAlignedLyricsView from '../lyrics/LeftAlignedLyricsView';
 import SleepTimerModal from './SleepTimerModal';
 import { getStoredLocalPath } from '../../db/queries/tracks';
 import { isFavorite, toggleFavorite } from '../../db/queries/playlists';
@@ -218,11 +218,50 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
     const toggle = (p: Panel) => setPanel((prev) => (prev === p ? 'art' : p));
     const playIconColor = theme.isDark ? '#000000' : '#FFFFFF';
     const playBgColor = theme.textPrimary;
+    const lyricsMode = panel === 'lyrics';
 
     return (
         <View style={[styles.root, { backgroundColor: theme.background }]}>
             <StatusBar barStyle={theme.statusBarStyle} />
             <View style={{ flex: 1, paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, 16) }}>
+                {lyricsMode ? (
+                    <View>
+                        <View style={styles.lyricsGrabberRow} {...dragResponder.panHandlers}>
+                            <View style={[styles.grabber, { backgroundColor: theme.divider }]} />
+                        </View>
+                        <View style={styles.lyricsTopBar}>
+                            <Pressable onPress={() => toggle('lyrics')} hitSlop={6}>
+                                {currentTrack?.artworkUrl ? (
+                                    <Image
+                                        source={{ uri: currentTrack.artworkUrl }}
+                                        style={[styles.lyricsArt, { backgroundColor: theme.surface }]}
+                                    />
+                                ) : (
+                                    <View
+                                        style={[styles.lyricsArt, styles.artPlaceholder, { backgroundColor: theme.surface }]}
+                                    >
+                                        <Music size={20} color={theme.textSecondary} />
+                                    </View>
+                                )}
+                            </Pressable>
+                            <View style={{ flex: 1 }}>
+                                <Text style={[styles.lyricsTitle, { color: theme.textPrimary }]} numberOfLines={1}>
+                                    {currentTrack?.title ?? 'Not Playing'}
+                                </Text>
+                                <Text style={[styles.lyricsArtist, { color: theme.textSecondary }]} numberOfLines={1}>
+                                    {currentTrack?.artist ?? ''}
+                                </Text>
+                            </View>
+                            <Pressable onPress={handleFavorite} style={styles.lyricsHeart} hitSlop={10}>
+                                <Heart
+                                    size={26}
+                                    color={favorited ? theme.accent : theme.textPrimary}
+                                    fill={favorited ? theme.accent : 'transparent'}
+                                />
+                            </Pressable>
+                        </View>
+                    </View>
+                ) : (
                 <View style={styles.header} {...dragResponder.panHandlers}>
                     <Pressable onPress={closePlayer} style={styles.headerButton} hitSlop={8}>
                         <ChevronDown size={28} color={theme.textPrimary} />
@@ -237,8 +276,9 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                     </View>
                     <View style={styles.headerButton} />
                 </View>
+                )}
 
-                <View style={styles.panel}>
+                <View style={[styles.panel, lyricsMode && styles.panelLyrics]}>
                     {panel === 'art' && (
                         <View style={styles.artWrap}>
                             <Animated.View
@@ -275,7 +315,7 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                         </View>
                     )}
                     {panel === 'lyrics' && (
-                        <SyncedLyricsView
+                        <LeftAlignedLyricsView
                             syncedLines={syncedLines}
                             plainLyrics={plainLyrics}
                             activeLineIndex={activeLineIndex}
@@ -328,29 +368,31 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                     )}
                 </View>
 
-                <View style={styles.metaRow}>
-                    <View style={{ flex: 1 }}>
-                        <Text style={[styles.title, { color: theme.textPrimary }]} numberOfLines={1}>
-                            {currentTrack?.title ?? 'Not Playing'}
-                        </Text>
-                        <Text style={[styles.artist, { color: theme.textSecondary }]} numberOfLines={1}>
-                            {currentTrack?.artist ?? ''}
-                        </Text>
+                {!lyricsMode && (
+                    <View style={styles.metaRow}>
+                        <View style={{ flex: 1 }}>
+                            <Text style={[styles.title, { color: theme.textPrimary }]} numberOfLines={1}>
+                                {currentTrack?.title ?? 'Not Playing'}
+                            </Text>
+                            <Text style={[styles.artist, { color: theme.textSecondary }]} numberOfLines={1}>
+                                {currentTrack?.artist ?? ''}
+                            </Text>
+                        </View>
+                        <Pressable
+                            onPress={handleFavorite}
+                            style={[styles.heartButton, { backgroundColor: theme.surface }]}
+                            hitSlop={8}
+                        >
+                            <Heart
+                                size={20}
+                                color={favorited ? theme.accent : theme.textPrimary}
+                                fill={favorited ? theme.accent : 'transparent'}
+                            />
+                        </Pressable>
                     </View>
-                    <Pressable
-                        onPress={handleFavorite}
-                        style={[styles.heartButton, { backgroundColor: theme.surface }]}
-                        hitSlop={8}
-                    >
-                        <Heart
-                            size={20}
-                            color={favorited ? theme.accent : theme.textPrimary}
-                            fill={favorited ? theme.accent : 'transparent'}
-                        />
-                    </Pressable>
-                </View>
+                )}
 
-                <View style={styles.progressWrap}>
+                <View style={[styles.progressWrap, lyricsMode && styles.progressWrapLyrics]}>
                     <View
                         style={styles.progressHit}
                         onLayout={(e) => {
@@ -403,51 +445,72 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                     </View>
                 </View>
 
-                <View style={styles.controls}>
-                    <Pressable
-                        style={[
-                            styles.modeButton,
-                            isShuffled && { backgroundColor: theme.accentSoft },
-                        ]}
-                        onPress={shuffleUpNext}
-                        hitSlop={8}
-                    >
-                        <Shuffle size={20} color={isShuffled ? theme.accent : theme.textSecondary} />
-                    </Pressable>
-                    <Pressable style={styles.sideControl} onPress={skipToPrevious} hitSlop={8}>
-                        <SkipBack size={32} color={theme.textPrimary} fill={theme.textPrimary} />
-                    </Pressable>
-                    <Pressable
-                        style={[styles.playButton, { backgroundColor: playBgColor }]}
-                        onPress={togglePlayPause}
-                    >
-                        {isPlaying ? (
-                            <Pause size={32} color={playIconColor} fill={playIconColor} />
-                        ) : (
-                            <Play size={32} color={playIconColor} fill={playIconColor} />
-                        )}
-                    </Pressable>
-                    <Pressable style={styles.sideControl} onPress={skipToNext} hitSlop={8}>
-                        <SkipForward size={32} color={theme.textPrimary} fill={theme.textPrimary} />
-                    </Pressable>
-                    <Pressable
-                        style={[
-                            styles.modeButton,
-                            repeatMode !== 'off' && { backgroundColor: theme.accentSoft },
-                        ]}
-                        onPress={cycleRepeatMode}
-                        hitSlop={8}
-                    >
-                        {repeatMode === 'track' ? (
-                            <Repeat1 size={20} color={theme.accent} />
-                        ) : (
-                            <Repeat
-                                size={20}
-                                color={repeatMode === 'queue' ? theme.accent : theme.textSecondary}
-                            />
-                        )}
-                    </Pressable>
-                </View>
+                {lyricsMode ? (
+                    <View style={styles.lyricsControls}>
+                        <Pressable style={styles.sideControl} onPress={skipToPrevious} hitSlop={8}>
+                            <SkipBack size={34} color={theme.textPrimary} fill={theme.textPrimary} />
+                        </Pressable>
+                        <Pressable
+                            style={[styles.playButton, { backgroundColor: playBgColor }]}
+                            onPress={togglePlayPause}
+                        >
+                            {isPlaying ? (
+                                <Pause size={32} color={playIconColor} fill={playIconColor} />
+                            ) : (
+                                <Play size={32} color={playIconColor} fill={playIconColor} />
+                            )}
+                        </Pressable>
+                        <Pressable style={styles.sideControl} onPress={skipToNext} hitSlop={8}>
+                            <SkipForward size={34} color={theme.textPrimary} fill={theme.textPrimary} />
+                        </Pressable>
+                    </View>
+                ) : (
+                    <View style={styles.controls}>
+                        <Pressable
+                            style={[
+                                styles.modeButton,
+                                isShuffled && { backgroundColor: theme.accentSoft },
+                            ]}
+                            onPress={shuffleUpNext}
+                            hitSlop={8}
+                        >
+                            <Shuffle size={20} color={isShuffled ? theme.accent : theme.textSecondary} />
+                        </Pressable>
+                        <Pressable style={styles.sideControl} onPress={skipToPrevious} hitSlop={8}>
+                            <SkipBack size={32} color={theme.textPrimary} fill={theme.textPrimary} />
+                        </Pressable>
+                        <Pressable
+                            style={[styles.playButton, { backgroundColor: playBgColor }]}
+                            onPress={togglePlayPause}
+                        >
+                            {isPlaying ? (
+                                <Pause size={32} color={playIconColor} fill={playIconColor} />
+                            ) : (
+                                <Play size={32} color={playIconColor} fill={playIconColor} />
+                            )}
+                        </Pressable>
+                        <Pressable style={styles.sideControl} onPress={skipToNext} hitSlop={8}>
+                            <SkipForward size={32} color={theme.textPrimary} fill={theme.textPrimary} />
+                        </Pressable>
+                        <Pressable
+                            style={[
+                                styles.modeButton,
+                                repeatMode !== 'off' && { backgroundColor: theme.accentSoft },
+                            ]}
+                            onPress={cycleRepeatMode}
+                            hitSlop={8}
+                        >
+                            {repeatMode === 'track' ? (
+                                <Repeat1 size={20} color={theme.accent} />
+                            ) : (
+                                <Repeat
+                                    size={20}
+                                    color={repeatMode === 'queue' ? theme.accent : theme.textSecondary}
+                                />
+                            )}
+                        </Pressable>
+                    </View>
+                )}
 
                 <View style={styles.toolbar}>
                     <Pressable
@@ -560,6 +623,27 @@ const PlayerSheet: React.FC = () => {
 
 const styles = StyleSheet.create({
     root: { flex: 1 },
+    panelLyrics: { marginHorizontal: 0, paddingHorizontal: 24 },
+    lyricsGrabberRow: { height: 28, alignItems: 'center', justifyContent: 'center' },
+    lyricsTopBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+        paddingHorizontal: 24,
+        paddingBottom: 8,
+    },
+    lyricsArt: { width: 48, height: 48, borderRadius: 8 },
+    lyricsTitle: { fontSize: 17, fontWeight: '800' },
+    lyricsArtist: { fontSize: 14, marginTop: 1 },
+    lyricsHeart: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+    progressWrapLyrics: { marginTop: 6 },
+    lyricsControls: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 36,
+        marginTop: 8,
+    },
     header: {
         flexDirection: 'row',
         alignItems: 'center',
