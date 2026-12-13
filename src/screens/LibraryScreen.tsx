@@ -1,32 +1,22 @@
 import React, { useCallback, useState } from 'react';
-import {
-    FlatList,
-    StyleSheet,
-    Text,
-    TextInput,
-    TouchableOpacity,
-    View,
-} from 'react-native';
+import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
-import { Heart, ListMusic, Plus } from 'lucide-react-native';
-import MiniPlayer from '../components/player/MiniPlayer';
+import { ListMusic, Plus } from 'lucide-react-native';
 import TrackListItem from '../components/track/TrackListItem';
 import { BORDER_RADIUS, COLORS, SPACING } from '../config/theme';
-import {
-    createPlaylist,
-    getFavorites,
-    getPlaylists,
-    PlaylistRecord,
-} from '../db/queries/playlists';
-import { useAudioPlayer } from '../hooks/useAudioPlayer';
+import { createPlaylist, getFavorites, getPlaylists, PlaylistRecord } from '../db/queries/playlists';
+import { useTheme } from '../hooks/useTheme';
 import { UnifiedTrack } from '../providers/types';
+import { playTrack } from '../services/AudioPlayerService';
+import { usePlayerStore } from '../store/playerStore';
 
 type LibraryTab = 'favorites' | 'playlists';
 
 const LibraryScreen = () => {
     const navigation = useNavigation<any>();
-    const { currentTrack, playTrack } = useAudioPlayer();
+    const theme = useTheme();
+    const currentId = usePlayerStore((s) => s.currentTrack?.id);
     const [activeTab, setActiveTab] = useState<LibraryTab>('favorites');
     const [favorites, setFavorites] = useState<UnifiedTrack[]>([]);
     const [playlists, setPlaylists] = useState<PlaylistRecord[]>([]);
@@ -44,7 +34,7 @@ const LibraryScreen = () => {
 
     useFocusEffect(
         useCallback(() => {
-            loadLibrary();
+            void loadLibrary();
         }, [loadLibrary])
     );
 
@@ -56,55 +46,21 @@ const LibraryScreen = () => {
         await loadLibrary();
     };
 
+    const segment = (tab: LibraryTab, label: string) => (
+        <Pressable
+            style={[styles.segment, activeTab === tab && { backgroundColor: theme.accent }]}
+            onPress={() => setActiveTab(tab)}
+        >
+            <Text style={[styles.segmentText, activeTab === tab && { color: '#FFFFFF' }]}>{label}</Text>
+        </Pressable>
+    );
+
     return (
         <SafeAreaView style={styles.container} edges={['top']}>
-            <View style={styles.header}>
-                <Text style={styles.title}>Your Library</Text>
-                <View style={styles.tabRow}>
-                    <TouchableOpacity
-                        style={[styles.tab, activeTab === 'favorites' && styles.activeTab]}
-                        onPress={() => setActiveTab('favorites')}
-                    >
-                        <Heart
-                            size={16}
-                            color={
-                                activeTab === 'favorites'
-                                    ? COLORS.accent
-                                    : COLORS.textSecondary
-                            }
-                        />
-                        <Text
-                            style={[
-                                styles.tabText,
-                                activeTab === 'favorites' && styles.activeTabText,
-                            ]}
-                        >
-                            Favorites ({favorites.length})
-                        </Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                        style={[styles.tab, activeTab === 'playlists' && styles.activeTab]}
-                        onPress={() => setActiveTab('playlists')}
-                    >
-                        <ListMusic
-                            size={16}
-                            color={
-                                activeTab === 'playlists'
-                                    ? COLORS.accent
-                                    : COLORS.textSecondary
-                            }
-                        />
-                        <Text
-                            style={[
-                                styles.tabText,
-                                activeTab === 'playlists' && styles.activeTabText,
-                            ]}
-                        >
-                            Playlists ({playlists.length})
-                        </Text>
-                    </TouchableOpacity>
-                </View>
+            <Text style={styles.title}>Library</Text>
+            <View style={styles.segments}>
+                {segment('favorites', `Favorites (${favorites.length})`)}
+                {segment('playlists', `Playlists (${playlists.length})`)}
             </View>
 
             {activeTab === 'favorites' ? (
@@ -113,49 +69,43 @@ const LibraryScreen = () => {
                     keyExtractor={(item) => item.id}
                     contentContainerStyle={styles.listContent}
                     ListEmptyComponent={
-                        <Text style={styles.emptyText}>
-                            No favorite tracks yet. Tap the heart in Now Playing!
-                        </Text>
+                        <Text style={styles.emptyText}>No favorites yet. Tap the heart in the player.</Text>
                     }
                     renderItem={({ item }) => (
                         <TrackListItem
                             track={item}
-                            isActive={currentTrack?.id === item.id}
-                            onPress={(track) => playTrack(track, favorites)}
+                            isActive={currentId === item.id}
+                            onPress={(track) => void playTrack(track, favorites)}
                         />
                     )}
                 />
             ) : (
-                <View style={styles.playlistsWrapper}>
+                <View style={{ flex: 1 }}>
                     <View style={styles.createRow}>
                         <TextInput
                             style={styles.input}
-                            placeholder="New playlist name..."
+                            placeholder="New playlist"
                             placeholderTextColor={COLORS.textSecondary}
                             value={newPlaylistName}
                             onChangeText={setNewPlaylistName}
                             onSubmitEditing={handleCreatePlaylist}
+                            selectionColor={theme.accent}
                         />
-                        <TouchableOpacity
-                            style={styles.createButton}
+                        <Pressable
+                            style={[styles.createButton, { backgroundColor: theme.accent }]}
                             onPress={handleCreatePlaylist}
                         >
-                            <Plus size={20} color={COLORS.background} />
-                        </TouchableOpacity>
+                            <Plus size={20} color="#FFFFFF" />
+                        </Pressable>
                     </View>
-
                     <FlatList
                         data={playlists}
                         keyExtractor={(item) => item.id}
                         contentContainerStyle={styles.listContent}
-                        ListEmptyComponent={
-                            <Text style={styles.emptyText}>
-                                No playlists yet. Create one above.
-                            </Text>
-                        }
+                        ListEmptyComponent={<Text style={styles.emptyText}>No playlists yet. Create one above.</Text>}
                         renderItem={({ item }) => (
-                            <TouchableOpacity
-                                style={styles.playlistCard}
+                            <Pressable
+                                style={styles.playlistRow}
                                 onPress={() =>
                                     navigation.navigate('PlaylistDetail', {
                                         playlistId: item.id,
@@ -164,8 +114,10 @@ const LibraryScreen = () => {
                                     })
                                 }
                             >
-                                <ListMusic size={22} color={COLORS.primary} />
-                                <View style={styles.playlistInfo}>
+                                <View style={styles.playlistIcon}>
+                                    <ListMusic size={22} color={theme.accent} />
+                                </View>
+                                <View style={{ flex: 1 }}>
                                     <Text style={styles.playlistTitle}>{item.title}</Text>
                                     {item.description ? (
                                         <Text style={styles.playlistDesc} numberOfLines={1}>
@@ -173,123 +125,69 @@ const LibraryScreen = () => {
                                         </Text>
                                     ) : null}
                                 </View>
-                            </TouchableOpacity>
+                            </Pressable>
                         )}
                     />
                 </View>
             )}
-
-            <MiniPlayer />
         </SafeAreaView>
     );
 };
 
 const styles = StyleSheet.create({
-    container: {
-        flex: 1,
-        backgroundColor: COLORS.background,
-    },
-    header: {
-        paddingHorizontal: SPACING.md,
-        paddingTop: SPACING.sm,
-        paddingBottom: SPACING.md,
-        borderBottomWidth: 1,
-        borderBottomColor: COLORS.divider,
-    },
+    container: { flex: 1, backgroundColor: COLORS.background },
     title: {
-        color: COLORS.primary,
-        fontSize: 22,
+        color: COLORS.textPrimary,
+        fontSize: 34,
         fontWeight: '800',
-        marginBottom: SPACING.md,
+        letterSpacing: -0.5,
+        paddingHorizontal: 20,
+        paddingTop: 12,
     },
-    tabRow: {
+    segments: {
         flexDirection: 'row',
-        gap: SPACING.sm,
+        gap: 8,
+        paddingHorizontal: 20,
+        paddingTop: 14,
+        paddingBottom: 6,
     },
-    tab: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingHorizontal: SPACING.md,
+    segment: {
+        paddingHorizontal: 16,
         paddingVertical: 8,
         borderRadius: BORDER_RADIUS.round,
         backgroundColor: COLORS.surface,
-        borderWidth: 1,
-        borderColor: COLORS.divider,
-        gap: 6,
     },
-    activeTab: {
-        backgroundColor: COLORS.transparentGold,
-        borderColor: COLORS.primary,
-    },
-    tabText: {
-        color: COLORS.textSecondary,
-        fontSize: 13,
-        fontWeight: '600',
-    },
-    activeTabText: {
-        color: COLORS.accent,
-    },
-    listContent: {
-        padding: SPACING.md,
-        paddingBottom: SPACING.xl,
-    },
-    emptyText: {
-        color: COLORS.textSecondary,
-        fontSize: 14,
-        textAlign: 'center',
-        marginTop: SPACING.xl,
-    },
-    playlistsWrapper: {
-        flex: 1,
-    },
-    createRow: {
-        flexDirection: 'row',
-        paddingHorizontal: SPACING.md,
-        paddingTop: SPACING.md,
-        gap: SPACING.sm,
-    },
+    segmentText: { color: COLORS.textSecondary, fontSize: 14, fontWeight: '700' },
+    listContent: { paddingHorizontal: 20, paddingTop: SPACING.sm, paddingBottom: 32 },
+    emptyText: { color: COLORS.textSecondary, fontSize: 15, textAlign: 'center', marginTop: 48 },
+    createRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 20, paddingTop: 12 },
     input: {
         flex: 1,
-        backgroundColor: COLORS.surface,
-        borderRadius: BORDER_RADIUS.md,
-        borderWidth: 1,
-        borderColor: COLORS.divider,
-        color: COLORS.textPrimary,
-        paddingHorizontal: SPACING.md,
         height: 44,
+        borderRadius: BORDER_RADIUS.md,
+        backgroundColor: COLORS.surface,
+        color: COLORS.textPrimary,
+        paddingHorizontal: 14,
+        fontSize: 16,
     },
     createButton: {
         width: 44,
         height: 44,
         borderRadius: BORDER_RADIUS.md,
-        backgroundColor: COLORS.primary,
         alignItems: 'center',
         justifyContent: 'center',
     },
-    playlistCard: {
-        flexDirection: 'row',
-        alignItems: 'center',
+    playlistRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 10 },
+    playlistIcon: {
+        width: 54,
+        height: 54,
+        borderRadius: BORDER_RADIUS.sm,
         backgroundColor: COLORS.surface,
-        borderRadius: BORDER_RADIUS.md,
-        borderWidth: 1,
-        borderColor: COLORS.divider,
-        padding: SPACING.md,
-        marginBottom: SPACING.sm,
-        gap: SPACING.md,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
-    playlistInfo: {
-        flex: 1,
-    },
-    playlistTitle: {
-        color: COLORS.textPrimary,
-        fontSize: 16,
-        fontWeight: '600',
-    },
-    playlistDesc: {
-        color: COLORS.textSecondary,
-        fontSize: 12,
-        marginTop: 2,
-    },
+    playlistTitle: { color: COLORS.textPrimary, fontSize: 16, fontWeight: '600' },
+    playlistDesc: { color: COLORS.textSecondary, fontSize: 14, marginTop: 2 },
 });
 
 export default LibraryScreen;

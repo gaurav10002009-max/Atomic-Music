@@ -1,6 +1,6 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity } from 'react-native';
-import { COLORS, SPACING } from '../../config/theme';
+import { SPACING } from '../../config/theme';
 
 interface LyricsLineProps {
     text: string;
@@ -8,17 +8,11 @@ interface LyricsLineProps {
     onPress: () => void;
 }
 
-const LyricsLine: React.FC<LyricsLineProps> = ({ text, isActive, onPress }) => {
-    return (
-        <TouchableOpacity
-            onPress={onPress}
-            activeOpacity={0.7}
-            style={styles.container}
-        >
-            <Text style={[styles.text, isActive && styles.activeText]}>{text}</Text>
-        </TouchableOpacity>
-    );
-};
+const LyricsLine: React.FC<LyricsLineProps> = ({ text, isActive, onPress }) => (
+    <TouchableOpacity onPress={onPress} activeOpacity={0.7} style={styles.container}>
+        <Text style={[styles.text, isActive && styles.activeText]}>{text}</Text>
+    </TouchableOpacity>
+);
 
 const styles = StyleSheet.create({
     container: {
@@ -26,16 +20,13 @@ const styles = StyleSheet.create({
         paddingHorizontal: SPACING.md,
     },
     text: {
-        color: COLORS.textSecondary,
-        fontSize: 17,
-        fontWeight: '500',
-        textAlign: 'center',
-        lineHeight: 24,
+        color: 'rgba(255,255,255,0.38)',
+        fontSize: 26,
+        fontWeight: '700',
+        lineHeight: 34,
     },
     activeText: {
-        color: COLORS.accent,
-        fontSize: 20,
-        fontWeight: '700',
+        color: '#FFFFFF',
     },
 });
 

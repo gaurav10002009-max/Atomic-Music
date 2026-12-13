@@ -41,7 +41,7 @@ const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
     if (loading) {
         return (
             <View style={styles.center}>
-                <ActivityIndicator size="large" color={COLORS.primary} />
+                <ActivityIndicator size="large" color={COLORS.textPrimary} />
                 <Text style={styles.statusText}>Fetching lyrics from LRCLIB...</Text>
             </View>
         );
@@ -104,9 +104,9 @@ const styles = StyleSheet.create({
     },
     plainText: {
         color: COLORS.textPrimary,
-        fontSize: 16,
-        lineHeight: 26,
-        textAlign: 'center',
+        fontSize: 20,
+        fontWeight: '600',
+        lineHeight: 30,
     },
 });
 

@@ -59,6 +59,11 @@ export const SCHEMA_STATEMENTS = [
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
     );`,
+    `CREATE TABLE IF NOT EXISTS kv_cache (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+    );`,
     `CREATE INDEX IF NOT EXISTS idx_tracks_language ON tracks(language);`,
     `CREATE INDEX IF NOT EXISTS idx_history_track ON playback_history(track_id);`,
     `CREATE INDEX IF NOT EXISTS idx_history_time ON playback_history(played_at);`,

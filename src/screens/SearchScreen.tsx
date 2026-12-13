@@ -1,205 +1,122 @@
-import React, { useState } from 'react';
-import {
-    ActivityIndicator,
-    FlatList,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    TouchableOpacity,
-    View,
-} from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Search as SearchIcon } from 'lucide-react-native';
-import MiniPlayer from '../components/player/MiniPlayer';
+import { Search as SearchIcon, X } from 'lucide-react-native';
 import TrackListItem from '../components/track/TrackListItem';
 import { BORDER_RADIUS, COLORS, SPACING } from '../config/theme';
-import { useAudioPlayer } from '../hooks/useAudioPlayer';
 import { providerRegistry } from '../providers/ProviderRegistry';
-import { LanguageCode, UnifiedTrack } from '../providers/types';
-
-const LANGUAGE_CHIPS: { label: string; value: LanguageCode }[] = [
-    { label: 'All', value: 'all' },
-    { label: 'Hindi', value: 'hindi' },
-    { label: 'Haryanvi', value: 'haryanvi' },
-    { label: 'Punjabi', value: 'punjabi' },
-    { label: 'English', value: 'english' },
-    { label: 'Instrumental', value: 'instrumental' },
-];
+import { UnifiedTrack } from '../providers/types';
+import { playTrack } from '../services/AudioPlayerService';
+import { prefetchStreams } from '../services/StreamResolver';
+import { usePlayerStore } from '../store/playerStore';
 
 const SearchScreen = () => {
-    const { currentTrack, playTrack } = useAudioPlayer();
+    const currentId = usePlayerStore((s) => s.currentTrack?.id);
     const [query, setQuery] = useState('');
-    const [selectedLanguage, setSelectedLanguage] = useState<LanguageCode>('all');
     const [results, setResults] = useState<UnifiedTrack[]>([]);
     const [loading, setLoading] = useState(false);
+    const [searched, setSearched] = useState(false);
+    const requestId = useRef(0);
 
-    const handleSearch = async (searchText = query, lang = selectedLanguage) => {
-        const trimmed = searchText.trim();
-        if (!trimmed) {
+    useEffect(() => {
+        const trimmed = query.trim();
+        if (trimmed.length < 2) {
+            requestId.current++;
             setResults([]);
+            setSearched(false);
+            setLoading(false);
             return;
         }
+        const id = ++requestId.current;
         setLoading(true);
-        try {
-            const tracks = await providerRegistry.searchAll(trimmed, lang);
-            setResults(tracks);
-        } catch (error) {
-            console.warn('Search failed:', error);
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const handleLanguageSelect = (lang: LanguageCode) => {
-        setSelectedLanguage(lang);
-        if (query.trim()) {
-            handleSearch(query, lang);
-        }
-    };
+        const timer = setTimeout(async () => {
+            try {
+                const found = await providerRegistry.search(trimmed);
+                if (id !== requestId.current) return;
+                setResults(found);
+                setSearched(true);
+                prefetchStreams(found.slice(0, 3)); // tapping a top result starts instantly
+            } catch (error) {
+                console.warn('Search failed:', error);
+                if (id === requestId.current) setResults([]);
+            } finally {
+                if (id === requestId.current) setLoading(false);
+            }
+        }, 350);
+        return () => clearTimeout(timer);
+    }, [query]);
 
     return (
         <SafeAreaView style={styles.container} edges={['top']}>
-            <View style={styles.searchBarWrapper}>
-                <View style={styles.searchBar}>
-                    <SearchIcon size={18} color={COLORS.primary} />
-                    <TextInput
-                        style={styles.input}
-                        placeholder="Search songs, artists, हिंदी..."
-                        placeholderTextColor={COLORS.textSecondary}
-                        value={query}
-                        onChangeText={setQuery}
-                        onSubmitEditing={() => handleSearch()}
-                        returnKeyType="search"
-                    />
-                </View>
-
-                <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.chipsRow}
-                >
-                    {LANGUAGE_CHIPS.map((chip) => {
-                        const active = selectedLanguage === chip.value;
-                        return (
-                            <TouchableOpacity
-                                key={chip.value}
-                                style={[styles.chip, active && styles.activeChip]}
-                                onPress={() => handleLanguageSelect(chip.value)}
-                            >
-                                <Text style={[styles.chipText, active && styles.activeChipText]}>
-                                    {chip.label}
-                                </Text>
-                            </TouchableOpacity>
-                        );
-                    })}
-                </ScrollView>
+            <Text style={styles.title}>Search</Text>
+            <View style={styles.searchBox}>
+                <SearchIcon size={18} color={COLORS.textSecondary} />
+                <TextInput
+                    style={styles.input}
+                    placeholder="Songs, artists, albums"
+                    placeholderTextColor={COLORS.textSecondary}
+                    value={query}
+                    onChangeText={setQuery}
+                    autoCorrect={false}
+                    returnKeyType="search"
+                    selectionColor={COLORS.textPrimary}
+                />
+                {query.length > 0 && (
+                    <X size={18} color={COLORS.textSecondary} onPress={() => setQuery('')} />
+                )}
             </View>
 
-            {loading ? (
-                <View style={styles.center}>
-                    <ActivityIndicator size="large" color={COLORS.primary} />
-                </View>
+            {loading && results.length === 0 ? (
+                <ActivityIndicator style={styles.loader} color={COLORS.textSecondary} />
             ) : (
                 <FlatList
                     data={results}
                     keyExtractor={(item) => item.id}
-                    contentContainerStyle={styles.listContent}
+                    keyboardShouldPersistTaps="handled"
+                    contentContainerStyle={styles.list}
                     ListEmptyComponent={
-                        <View style={styles.centerEmpty}>
-                            <Text style={styles.emptyText}>
-                                {query.trim()
-                                    ? 'No matching tracks found.'
-                                    : 'Search across Audius, Local Device, and Regional catalogs.'}
-                            </Text>
-                        </View>
+                        <Text style={styles.empty}>
+                            {searched ? 'No results found.' : 'Find any song. Playback continues with similar music.'}
+                        </Text>
                     }
                     renderItem={({ item }) => (
                         <TrackListItem
                             track={item}
-                            isActive={currentTrack?.id === item.id}
-                            onPress={(track) => playTrack(track, results)}
+                            isActive={currentId === item.id}
+                            onPress={(track) => void playTrack(track)}
                         />
                     )}
                 />
             )}
-
-            <MiniPlayer />
         </SafeAreaView>
     );
 };
 
 const styles = StyleSheet.create({
-    container: {
-        flex: 1,
-        backgroundColor: COLORS.background,
+    container: { flex: 1, backgroundColor: COLORS.background },
+    title: {
+        color: COLORS.textPrimary,
+        fontSize: 34,
+        fontWeight: '800',
+        letterSpacing: -0.5,
+        paddingHorizontal: 20,
+        paddingTop: 12,
     },
-    searchBarWrapper: {
-        paddingHorizontal: SPACING.md,
-        paddingTop: SPACING.sm,
-        paddingBottom: SPACING.sm,
-        borderBottomWidth: 1,
-        borderBottomColor: COLORS.divider,
-    },
-    searchBar: {
+    searchBox: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: COLORS.surface,
+        gap: 8,
+        marginHorizontal: 20,
+        marginTop: 12,
+        paddingHorizontal: 12,
+        height: 44,
         borderRadius: BORDER_RADIUS.md,
-        borderWidth: 1,
-        borderColor: COLORS.divider,
-        paddingHorizontal: SPACING.md,
-        height: 46,
-    },
-    input: {
-        flex: 1,
-        color: COLORS.textPrimary,
-        fontSize: 15,
-        marginLeft: SPACING.sm,
-    },
-    chipsRow: {
-        paddingTop: SPACING.sm,
-        gap: SPACING.sm,
-    },
-    chip: {
-        paddingHorizontal: SPACING.md,
-        paddingVertical: 6,
-        borderRadius: BORDER_RADIUS.round,
         backgroundColor: COLORS.surface,
-        borderWidth: 1,
-        borderColor: COLORS.divider,
-        marginRight: SPACING.xs,
     },
-    activeChip: {
-        backgroundColor: COLORS.transparentGold,
-        borderColor: COLORS.primary,
-    },
-    chipText: {
-        color: COLORS.textSecondary,
-        fontSize: 13,
-        fontWeight: '600',
-    },
-    activeChipText: {
-        color: COLORS.accent,
-    },
-    center: {
-        flex: 1,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    listContent: {
-        padding: SPACING.md,
-        paddingBottom: SPACING.xl,
-    },
-    centerEmpty: {
-        paddingTop: SPACING.xl * 2,
-        alignItems: 'center',
-    },
-    emptyText: {
-        color: COLORS.textSecondary,
-        fontSize: 14,
-        textAlign: 'center',
-    },
+    input: { flex: 1, color: COLORS.textPrimary, fontSize: 16, paddingVertical: 0 },
+    list: { paddingHorizontal: 20, paddingTop: SPACING.md, paddingBottom: 32 },
+    loader: { marginTop: 48 },
+    empty: { color: COLORS.textSecondary, fontSize: 15, textAlign: 'center', marginTop: 48, paddingHorizontal: 24 },
 });
 
 export default SearchScreen;

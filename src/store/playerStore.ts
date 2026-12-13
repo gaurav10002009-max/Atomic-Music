@@ -6,45 +6,42 @@ export type RepeatMode = 'off' | 'track' | 'queue';
 interface PlayerState {
     currentTrack: UnifiedTrack | null;
     queue: UnifiedTrack[];
+    queueIndex: number;
     isPlaying: boolean;
-    shuffle: boolean;
     repeatMode: RepeatMode;
+    playerExpanded: boolean;
     setCurrentTrack: (track: UnifiedTrack | null) => void;
-    setQueue: (tracks: UnifiedTrack[]) => void;
-    addToQueue: (track: UnifiedTrack) => void;
-    removeFromQueue: (trackId: string) => void;
+    setQueueState: (queue: UnifiedTrack[], index: number, current: UnifiedTrack | null) => void;
     setIsPlaying: (playing: boolean) => void;
-    toggleShuffle: () => void;
     cycleRepeatMode: () => void;
+    setPlayerExpanded: (expanded: boolean) => void;
 }
-
-const REPEAT_ORDER: RepeatMode[] = ['off', 'queue', 'track'];
 
 export const usePlayerStore = create<PlayerState>((set) => ({
     currentTrack: null,
     queue: [],
+    queueIndex: -1,
     isPlaying: false,
-    shuffle: false,
     repeatMode: 'off',
+    playerExpanded: false,
 
     setCurrentTrack: (track) => set({ currentTrack: track }),
-    setQueue: (tracks) => set({ queue: tracks }),
-    addToQueue: (track) =>
-        set((state) => {
-            if (state.queue.some((t) => t.id === track.id)) {
-                return state;
-            }
-            return { queue: [...state.queue, track] };
-        }),
-    removeFromQueue: (trackId) =>
+
+    setQueueState: (queue, index, current) =>
         set((state) => ({
-            queue: state.queue.filter((t) => t.id !== trackId),
+            queue,
+            queueIndex: index,
+            // keep the same object when the track didn't change, so subscribers don't re-render
+            currentTrack: state.currentTrack?.id === current?.id ? state.currentTrack : current,
         })),
-    setIsPlaying: (playing) => set({ isPlaying: playing }),
-    toggleShuffle: () => set((state) => ({ shuffle: !state.shuffle })),
+
+    setIsPlaying: (playing) => set((state) => (state.isPlaying === playing ? state : { isPlaying: playing })),
+
     cycleRepeatMode: () =>
-        set((state) => {
-            const nextIndex = (REPEAT_ORDER.indexOf(state.repeatMode) + 1) % REPEAT_ORDER.length;
-            return { repeatMode: REPEAT_ORDER[nextIndex] };
-        }),
+        set((state) => ({
+            repeatMode:
+                state.repeatMode === 'off' ? 'queue' : state.repeatMode === 'queue' ? 'track' : 'off',
+        })),
+
+    setPlayerExpanded: (expanded) => set({ playerExpanded: expanded }),
 }));

@@ -1,35 +1,35 @@
 import { create } from 'zustand';
+import { ACCENT_OPTIONS, DEFAULT_ACCENT } from '../config/theme';
 import { getDatabase } from '../db/database';
-import { providerRegistry } from '../providers/ProviderRegistry';
 
 export type AudioQuality = 'high' | 'medium' | 'low';
 
 interface PreferencesState {
-    geminiApiKey: string;
-    customEndpointUrl: string;
     audioQuality: AudioQuality;
     accentColor: string;
     loaded: boolean;
     loadPreferences: () => Promise<void>;
-    setGeminiApiKey: (key: string) => Promise<void>;
-    setCustomEndpointUrl: (url: string) => Promise<void>;
     setAudioQuality: (quality: AudioQuality) => Promise<void>;
     setAccentColor: (color: string) => Promise<void>;
 }
 
+const QUALITIES: AudioQuality[] = ['high', 'medium', 'low'];
+
 const saveSetting = async (key: string, value: string) => {
-    const db = await getDatabase();
-    await db.runAsync(
-        'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?);',
-        [key, value]
-    );
+    try {
+        const db = await getDatabase();
+        await db.runAsync('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?);', [
+            key,
+            value,
+        ]);
+    } catch (error) {
+        console.warn('Failed to save setting:', key, error);
+    }
 };
 
 export const usePreferencesStore = create<PreferencesState>((set) => ({
-    geminiApiKey: '',
-    customEndpointUrl: '',
     audioQuality: 'high',
-    accentColor: '#D4AF37',
+    accentColor: DEFAULT_ACCENT,
     loaded: false,
 
     loadPreferences: async () => {
@@ -39,37 +39,28 @@ export const usePreferencesStore = create<PreferencesState>((set) => ({
                 'SELECT key, value FROM app_settings;'
             );
             const map = new Map(rows.map((r) => [r.key, r.value]));
-            const customUrl = map.get('custom_endpoint_url') ?? '';
-            providerRegistry.custom.setEndpointUrl(customUrl || null);
+            const quality = map.get('audio_quality') as AudioQuality | undefined;
+            const accent = map.get('accent_color');
             set({
-                geminiApiKey: map.get('gemini_api_key') ?? '',
-                customEndpointUrl: customUrl,
-                audioQuality: (map.get('audio_quality') as AudioQuality) ?? 'high',
-                accentColor: map.get('accent_color') ?? '#D4AF37',
+                audioQuality: quality && QUALITIES.includes(quality) ? quality : 'high',
+                accentColor:
+                    accent && ACCENT_OPTIONS.some((o) => o.color === accent) ? accent : DEFAULT_ACCENT,
                 loaded: true,
             });
         } catch (error) {
             console.warn('Failed to load preferences:', error);
+            set({ loaded: true });
         }
     },
 
-    setGeminiApiKey: async (key) => {
-        await saveSetting('gemini_api_key', key);
-        set({ geminiApiKey: key });
-    },
-
-    setCustomEndpointUrl: async (url) => {
-        await saveSetting('custom_endpoint_url', url);
-        set({ customEndpointUrl: url });
-    },
-
     setAudioQuality: async (quality) => {
-        await saveSetting('audio_quality', quality);
         set({ audioQuality: quality });
+        await saveSetting('audio_quality', quality);
     },
 
+    // The store updates first, so every themed component re-renders immediately.
     setAccentColor: async (color) => {
-        await saveSetting('accent_color', color);
         set({ accentColor: color });
+        await saveSetting('accent_color', color);
     },
 }));

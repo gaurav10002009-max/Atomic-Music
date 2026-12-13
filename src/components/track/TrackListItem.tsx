@@ -2,53 +2,40 @@ import React from 'react';
 import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Music } from 'lucide-react-native';
 import { BORDER_RADIUS, COLORS, SPACING } from '../../config/theme';
+import { useTheme } from '../../hooks/useTheme';
 import { UnifiedTrack } from '../../providers/types';
+import { formatTime } from '../../utils/text';
 
 interface TrackListItemProps {
     track: UnifiedTrack;
     isActive?: boolean;
     onPress: (track: UnifiedTrack) => void;
+    rightElement?: React.ReactNode;
 }
 
-const formatDuration = (seconds: number): string => {
-    if (!seconds || seconds <= 0) return '0:00';
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
-};
-
-const TrackListItem: React.FC<TrackListItemProps> = ({
-    track,
-    isActive = false,
-    onPress,
-}) => {
+const TrackListItem: React.FC<TrackListItemProps> = ({ track, isActive, onPress, rightElement }) => {
+    const theme = useTheme();
     return (
-        <TouchableOpacity
-            style={[styles.container, isActive && styles.activeContainer]}
-            onPress={() => onPress(track)}
-            activeOpacity={0.75}
-        >
+        <TouchableOpacity style={styles.container} onPress={() => onPress(track)} activeOpacity={0.6}>
             {track.artworkUrl ? (
                 <Image source={{ uri: track.artworkUrl }} style={styles.artwork} />
             ) : (
-                <View style={[styles.artwork, styles.placeholderArtwork]}>
-                    <Music size={20} color={COLORS.primary} />
+                <View style={[styles.artwork, styles.placeholder]}>
+                    <Music size={20} color={COLORS.textSecondary} />
                 </View>
             )}
-
             <View style={styles.info}>
-                <Text
-                    style={[styles.title, isActive && styles.activeTitle]}
-                    numberOfLines={1}
-                >
+                <Text style={[styles.title, isActive && { color: theme.accent }]} numberOfLines={1}>
                     {track.title}
                 </Text>
                 <Text style={styles.artist} numberOfLines={1}>
-                    {track.artist} • {track.providerId.toUpperCase()}
+                    {track.artist}
+                    {track.album ? ` \u2022 ${track.album}` : ''}
                 </Text>
             </View>
-
-            <Text style={styles.duration}>{formatDuration(track.duration)}</Text>
+            {rightElement ?? (
+                track.duration > 0 ? <Text style={styles.duration}>{formatTime(track.duration)}</Text> : null
+            )}
         </TouchableOpacity>
     );
 };
@@ -57,50 +44,35 @@ const styles = StyleSheet.create({
     container: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: COLORS.surface,
-        padding: SPACING.sm,
-        borderRadius: BORDER_RADIUS.md,
-        marginBottom: SPACING.sm,
-        borderWidth: 1,
-        borderColor: COLORS.divider,
-    },
-    activeContainer: {
-        borderColor: COLORS.primary,
-        backgroundColor: COLORS.transparentGold,
+        paddingVertical: 8,
+        gap: SPACING.md - 2,
     },
     artwork: {
-        width: 48,
-        height: 48,
+        width: 54,
+        height: 54,
         borderRadius: BORDER_RADIUS.sm,
-        marginRight: SPACING.md,
+        backgroundColor: COLORS.surface,
     },
-    placeholderArtwork: {
-        backgroundColor: COLORS.background,
+    placeholder: {
         alignItems: 'center',
         justifyContent: 'center',
-        borderWidth: 1,
-        borderColor: COLORS.divider,
     },
     info: {
         flex: 1,
-        marginRight: SPACING.sm,
     },
     title: {
         color: COLORS.textPrimary,
-        fontSize: 15,
+        fontSize: 16,
         fontWeight: '600',
         marginBottom: 2,
     },
-    activeTitle: {
-        color: COLORS.accent,
-    },
     artist: {
         color: COLORS.textSecondary,
-        fontSize: 12,
+        fontSize: 14,
     },
     duration: {
-        color: COLORS.textSecondary,
-        fontSize: 12,
+        color: COLORS.textTertiary,
+        fontSize: 13,
     },
 });
 

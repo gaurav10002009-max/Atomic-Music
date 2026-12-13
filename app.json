@@ -26,9 +26,6 @@
             "package": "com.atomic.music",
             "permissions": [
                 "android.permission.INTERNET",
-                "android.permission.READ_EXTERNAL_STORAGE",
-                "android.permission.WRITE_EXTERNAL_STORAGE",
-                "android.permission.READ_MEDIA_AUDIO",
                 "android.permission.FOREGROUND_SERVICE",
                 "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
                 "android.permission.WAKE_LOCK"
@@ -48,7 +45,6 @@
                     }
                 }
             ],
-            "expo-media-library",
             "expo-sqlite"
         ]
     }

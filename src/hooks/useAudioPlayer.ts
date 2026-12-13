@@ -1,74 +1,68 @@
 import { useEffect } from 'react';
-import TrackPlayer, {
+import {
     Event,
     State,
     usePlaybackState,
     useProgress,
     useTrackPlayerEvents,
 } from 'react-native-track-player';
+import { usePlayerStore } from '../store/playerStore';
 import {
-    applyRepeatMode,
+    cycleRepeatMode,
     playTrack,
     seekTo,
+    shuffleUpNext,
     skipToNext,
     skipToPrevious,
+    skipToQueueIndex,
     togglePlayPause,
 } from '../services/AudioPlayerService';
-import { usePlayerStore } from '../store/playerStore';
+import { syncStoreFromPlayer } from '../services/playerQueue';
 
-export const useAudioPlayer = () => {
-    const playbackState = usePlaybackState();
-    const progress = useProgress(500);
-    const {
-        currentTrack,
-        queue,
-        isPlaying,
-        shuffle,
-        repeatMode,
-        setCurrentTrack,
-        setIsPlaying,
-        toggleShuffle,
-        cycleRepeatMode,
-    } = usePlayerStore();
+/** Mount once at the app root: mirrors native player state into the store for every screen. */
+export const usePlayerSync = () => {
+    const { state } = usePlaybackState();
 
     useEffect(() => {
-        const playing = playbackState.state === State.Playing;
-        if (playing !== isPlaying) {
-            setIsPlaying(playing);
-        }
-    }, [playbackState.state, isPlaying, setIsPlaying]);
+        if (state === undefined) return;
+        const playing = state === State.Playing || state === State.Buffering || state === State.Loading;
+        usePlayerStore.getState().setIsPlaying(playing);
+    }, [state]);
 
-    useTrackPlayerEvents([Event.PlaybackActiveTrackChanged], async (event) => {
-        if (event.index !== undefined && queue[event.index]) {
-            setCurrentTrack(queue[event.index]);
-        } else {
-            const active = await TrackPlayer.getActiveTrack();
-            if (!active) {
-                setCurrentTrack(null);
-            }
-        }
+    useTrackPlayerEvents([Event.PlaybackActiveTrackChanged, Event.PlaybackQueueEnded], () => {
+        void syncStoreFromPlayer();
     });
 
-    const handleCycleRepeat = async () => {
-        cycleRepeatMode();
-        const nextMode = usePlayerStore.getState().repeatMode;
-        await applyRepeatMode(nextMode);
-    };
+    useEffect(() => {
+        void syncStoreFromPlayer();
+    }, []);
+};
 
+/** Store state + actions (no progress, so it doesn't re-render every tick). */
+export const useAudioPlayer = () => {
+    const currentTrack = usePlayerStore((s) => s.currentTrack);
+    const isPlaying = usePlayerStore((s) => s.isPlaying);
+    const queue = usePlayerStore((s) => s.queue);
+    const queueIndex = usePlayerStore((s) => s.queueIndex);
+    const repeatMode = usePlayerStore((s) => s.repeatMode);
     return {
         currentTrack,
-        queue,
         isPlaying,
-        shuffle,
+        queue,
+        queueIndex,
         repeatMode,
-        position: progress.position,
-        duration: progress.duration || currentTrack?.duration || 0,
         playTrack,
         togglePlayPause,
         skipToNext,
         skipToPrevious,
         seekTo,
-        toggleShuffle,
-        cycleRepeatMode: handleCycleRepeat,
+        cycleRepeatMode,
+        shuffleUpNext,
+        skipToQueueIndex,
     };
+};
+
+export const usePlaybackProgress = (intervalMs = 500) => {
+    const { position, duration } = useProgress(intervalMs);
+    return { position, duration };
 };

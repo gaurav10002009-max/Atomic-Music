@@ -1,15 +1,25 @@
 export const COLORS = {
     background: '#000000',
-    surface: '#121212',
-    primary: '#D4AF37', // Classic Metallic Gold
-    accent: '#F5C518',  // Bright Gold for highlights
+    surface: '#1C1C1E',
+    surfaceElevated: '#2C2C2E',
     textPrimary: '#FFFFFF',
-    textSecondary: '#A0A0A0',
-    divider: '#1E1E1E',
-    error: '#CF6679',
-    success: '#4CAF50',
-    transparentGold: 'rgba(212, 175, 55, 0.15)',
+    textSecondary: '#8E8E93',
+    textTertiary: '#636366',
+    divider: '#2C2C2E',
+    error: '#FF453A',
+    success: '#30D158',
 };
+
+export const DEFAULT_ACCENT = '#FA2D48';
+
+export const ACCENT_OPTIONS: { name: string; color: string }[] = [
+    { name: 'Red', color: '#FA2D48' },
+    { name: 'Orange', color: '#FF9F0A' },
+    { name: 'Green', color: '#30D158' },
+    { name: 'Blue', color: '#0A84FF' },
+    { name: 'Purple', color: '#BF5AF2' },
+    { name: 'Pink', color: '#FF6482' },
+];
 
 export const SPACING = {
     xs: 4,
@@ -20,9 +30,17 @@ export const SPACING = {
 };
 
 export const BORDER_RADIUS = {
-    sm: 4,
-    md: 8,
-    lg: 12,
-    xl: 20,
+    sm: 8,
+    md: 12,
+    lg: 16,
+    xl: 22,
     round: 999,
+};
+
+export const withAlpha = (hex: string, alpha: number): string => {
+    const clean = hex.replace('#', '');
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 };

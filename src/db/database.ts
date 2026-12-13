@@ -10,6 +10,16 @@ const initDatabase = async (): Promise<SQLite.SQLiteDatabase> => {
         for (const statement of SCHEMA_STATEMENTS) {
             await db.execAsync(statement);
         }
+        // Local-device tracks were removed from the app: drop any leftovers
+        // (cascades to favorites, playlist entries and history).
+        try {
+            await db.runAsync("DELETE FROM tracks WHERE provider_id = 'local';");
+            await db.runAsync('DELETE FROM kv_cache WHERE expires_at < ?;', [
+                Date.now() - 7 * 24 * 60 * 60 * 1000,
+            ]);
+        } catch (error) {
+            console.warn('Database maintenance failed:', error);
+        }
         return db;
     } catch (error) {
         try {

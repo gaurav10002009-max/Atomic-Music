@@ -2,6 +2,7 @@ import React from 'react';
 import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { BORDER_RADIUS, COLORS, SPACING } from '../../config/theme';
 import { SleepTimerOption } from '../../hooks/useSleepTimer';
+import { useTheme } from '../../hooks/useTheme';
 
 interface SleepTimerModalProps {
     visible: boolean;
@@ -11,39 +12,26 @@ interface SleepTimerModalProps {
 }
 
 const OPTIONS: { label: string; value: SleepTimerOption }[] = [
-    { label: '15 Minutes', value: 15 },
-    { label: '30 Minutes', value: 30 },
-    { label: '60 Minutes', value: 60 },
-    { label: 'End of Track', value: 'end_of_track' },
-    { label: 'Turn Off', value: null },
+    { label: '15 minutes', value: 15 },
+    { label: '30 minutes', value: 30 },
+    { label: '60 minutes', value: 60 },
+    { label: 'End of track', value: 'end_of_track' },
+    { label: 'Turn off', value: null },
 ];
 
-const SleepTimerModal: React.FC<SleepTimerModalProps> = ({
-    visible,
-    activeOption,
-    onSelect,
-    onClose,
-}) => {
+const SleepTimerModal: React.FC<SleepTimerModalProps> = ({ visible, activeOption, onSelect, onClose }) => {
+    const theme = useTheme();
     return (
-        <Modal
-            visible={visible}
-            transparent
-            animationType="fade"
-            onRequestClose={onClose}
-        >
-            <TouchableOpacity
-                style={styles.backdrop}
-                activeOpacity={1}
-                onPress={onClose}
-            >
-                <View style={styles.sheet}>
+        <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+            <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onClose}>
+                <View style={styles.sheet} onStartShouldSetResponder={() => true}>
                     <Text style={styles.title}>Sleep Timer</Text>
                     {OPTIONS.map((opt) => {
                         const isSelected = activeOption === opt.value && opt.value !== null;
                         return (
                             <TouchableOpacity
                                 key={String(opt.value)}
-                                style={[styles.option, isSelected && styles.selectedOption]}
+                                style={[styles.option, isSelected && { backgroundColor: theme.accentSoft }]}
                                 onPress={() => {
                                     onSelect(opt.value);
                                     onClose();
@@ -52,7 +40,8 @@ const SleepTimerModal: React.FC<SleepTimerModalProps> = ({
                                 <Text
                                     style={[
                                         styles.optionText,
-                                        isSelected && styles.selectedText,
+                                        isSelected && { color: theme.accent, fontWeight: '700' },
+                                        opt.value === null && { color: COLORS.textSecondary },
                                     ]}
                                 >
                                     {opt.label}
@@ -69,41 +58,31 @@ const SleepTimerModal: React.FC<SleepTimerModalProps> = ({
 const styles = StyleSheet.create({
     backdrop: {
         flex: 1,
-        backgroundColor: 'rgba(0,0,0,0.75)',
+        backgroundColor: 'rgba(0,0,0,0.6)',
         justifyContent: 'flex-end',
     },
     sheet: {
         backgroundColor: COLORS.surface,
         borderTopLeftRadius: BORDER_RADIUS.xl,
         borderTopRightRadius: BORDER_RADIUS.xl,
-        borderTopWidth: 1,
-        borderColor: COLORS.primary,
         padding: SPACING.lg,
+        paddingBottom: SPACING.xl,
     },
     title: {
-        color: COLORS.primary,
+        color: COLORS.textPrimary,
         fontSize: 18,
         fontWeight: '700',
         marginBottom: SPACING.md,
         textAlign: 'center',
     },
     option: {
-        paddingVertical: SPACING.md,
+        paddingVertical: 14,
         paddingHorizontal: SPACING.md,
         borderRadius: BORDER_RADIUS.md,
-        marginBottom: SPACING.xs,
-    },
-    selectedOption: {
-        backgroundColor: COLORS.transparentGold,
     },
     optionText: {
         color: COLORS.textPrimary,
         fontSize: 16,
-        textAlign: 'center',
-    },
-    selectedText: {
-        color: COLORS.accent,
-        fontWeight: '700',
     },
 });
 

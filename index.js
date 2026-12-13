@@ -22,13 +22,15 @@ const makeFatalScreen = (error) => {
     return FatalScreen;
 };
 
-// Register the TrackPlayer headless playback service (guarded so it can't kill startup).
+// Register the headless playback service (notification / lock-screen controls + autoplay).
+// This must run at module load, before any UI, and its failure must be loud.
 try {
-    const TrackPlayer = require('react-native-track-player').default;
-    const { playbackService } = require('./src/services/AudioPlayerService');
+    const trackPlayerModule = require('react-native-track-player');
+    const TrackPlayer = trackPlayerModule.default ?? trackPlayerModule;
+    const { playbackService } = require('./src/services/playbackService');
     TrackPlayer.registerPlaybackService(() => playbackService);
 } catch (error) {
-    console.error('Failed to register playback service:', error);
+    console.error('[atomic-playback] FAILED to register playback service:', error);
 }
 
 let Root;
