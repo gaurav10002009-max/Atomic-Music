@@ -16,7 +16,7 @@ interface TrackRow {
     is_offline: number;
 }
 
-export const rowToUnifiedTrack = (row: TrackRow): UnifiedTrack => ({
+export const rowToUnifiedTrack = (row: any): UnifiedTrack => ({
     id: row.id,
     providerId: row.provider_id as UnifiedTrack['providerId'],
     providerTrackId: row.provider_track_id,
