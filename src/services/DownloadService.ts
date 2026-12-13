@@ -1,5 +1,5 @@
 import * as FileSystem from 'expo-file-system';
-import { upsertTrack } from '../db/queries/tracks';
+import { clearOfflineTrack, getStoredLocalPath, upsertTrack } from '../db/queries/tracks';
 import { UnifiedTrack } from '../providers/types';
 import { resolveStream } from './StreamResolver';
 
@@ -13,9 +13,24 @@ const ensureOfflineDir = async () => {
     }
 };
 
+export const isTrackDownloaded = async (trackId: string): Promise<boolean> => {
+    const uri = await getStoredLocalPath(trackId);
+    if (!uri) return false;
+    try {
+        const info = await FileSystem.getInfoAsync(uri);
+        return info.exists;
+    } catch {
+        return false;
+    }
+};
+
 /** Saves a copy of the track for offline playback; the resolver prefers it from then on. */
 export const downloadTrackOffline = async (track: UnifiedTrack): Promise<string> => {
-    if (track.localPath) return track.localPath;
+    const existing = await getStoredLocalPath(track.id);
+    if (existing) {
+        const info = await FileSystem.getInfoAsync(existing);
+        if (info.exists) return existing;
+    }
 
     const stream = await resolveStream(track);
     if (!stream) throw new Error('No stream available for this track');
@@ -37,4 +52,12 @@ export const downloadTrackOffline = async (track: UnifiedTrack): Promise<string>
 
     await upsertTrack({ ...track, localPath: result.uri, isOffline: true });
     return result.uri;
+};
+
+export const removeOfflineTrack = async (track: UnifiedTrack): Promise<void> => {
+    const uri = track.localPath ?? (await getStoredLocalPath(track.id));
+    if (uri) {
+        await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+    }
+    await clearOfflineTrack(track.id);
 };

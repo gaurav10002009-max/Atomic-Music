@@ -8,11 +8,13 @@ interface PlayerState {
     queue: UnifiedTrack[];
     queueIndex: number;
     isPlaying: boolean;
+    isShuffled: boolean;
     repeatMode: RepeatMode;
     playerExpanded: boolean;
     setCurrentTrack: (track: UnifiedTrack | null) => void;
     setQueueState: (queue: UnifiedTrack[], index: number, current: UnifiedTrack | null) => void;
     setIsPlaying: (playing: boolean) => void;
+    setIsShuffled: (shuffled: boolean) => void;
     cycleRepeatMode: () => void;
     setPlayerExpanded: (expanded: boolean) => void;
 }
@@ -22,6 +24,7 @@ export const usePlayerStore = create<PlayerState>((set) => ({
     queue: [],
     queueIndex: -1,
     isPlaying: false,
+    isShuffled: false,
     repeatMode: 'off',
     playerExpanded: false,
 
@@ -31,11 +34,14 @@ export const usePlayerStore = create<PlayerState>((set) => ({
         set((state) => ({
             queue,
             queueIndex: index,
-            // keep the same object when the track didn't change, so subscribers don't re-render
             currentTrack: state.currentTrack?.id === current?.id ? state.currentTrack : current,
         })),
 
-    setIsPlaying: (playing) => set((state) => (state.isPlaying === playing ? state : { isPlaying: playing })),
+    setIsPlaying: (playing) =>
+        set((state) => (state.isPlaying === playing ? state : { isPlaying: playing })),
+
+    setIsShuffled: (shuffled) =>
+        set((state) => (state.isShuffled === shuffled ? state : { isShuffled: shuffled })),
 
     cycleRepeatMode: () =>
         set((state) => ({

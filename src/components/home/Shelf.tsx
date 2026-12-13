@@ -1,65 +1,105 @@
 import React from 'react';
 import { FlatList, Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
 import { Music } from 'lucide-react-native';
-import { BORDER_RADIUS, COLORS, withAlpha } from '../../config/theme';
+import { BORDER_RADIUS } from '../../config/theme';
 import { useTheme } from '../../hooks/useTheme';
 
 export interface ShelfCard {
     key: string;
     title: string;
     subtitle?: string;
+    eyebrow?: string;
     artworkUrl?: string;
     onPress: () => void;
 }
 
-const CARD = 164;
-
-const Artwork: React.FC<{ uri?: string; size: number; radius: number }> = ({ uri, size, radius }) =>
-    uri ? (
-        <Image source={{ uri }} style={{ width: size, height: size, borderRadius: radius, backgroundColor: COLORS.surface }} />
-    ) : (
-        <View
-            style={{
-                width: size,
-                height: size,
-                borderRadius: radius,
-                backgroundColor: COLORS.surface,
-                alignItems: 'center',
-                justifyContent: 'center',
-            }}
-        >
-            <Music size={size / 4} color={COLORS.textTertiary} />
-        </View>
-    );
-
-export const SectionTitle: React.FC<{ title: string; subtitle?: string }> = ({ title, subtitle }) => (
-    <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>{title}</Text>
-        {subtitle ? <Text style={styles.sectionSubtitle}>{subtitle}</Text> : null}
-    </View>
-);
-
-/** Horizontal row of large rounded album-art cards. */
-export const Shelf: React.FC<{ title: string; cards: ShelfCard[] }> = ({ title, cards }) => {
+export const EditorialShelf: React.FC<{ title: string; cards: ShelfCard[] }> = ({ title, cards }) => {
+    const theme = useTheme();
     if (cards.length === 0) return null;
+
     return (
         <View style={styles.section}>
-            <SectionTitle title={title} />
+            <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>{title}</Text>
             <FlatList
                 horizontal
                 data={cards}
-                keyExtractor={(c) => c.key}
+                keyExtractor={(item) => item.key}
                 showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.shelfContent}
+                contentContainerStyle={styles.row}
                 renderItem={({ item }) => (
-                    <Pressable style={styles.card} onPress={item.onPress}>
-                        <Artwork uri={item.artworkUrl} size={CARD} radius={BORDER_RADIUS.lg} />
-                        <Text style={styles.cardTitle} numberOfLines={1}>
+                    <Pressable
+                        onPress={item.onPress}
+                        style={[
+                            styles.editorialCard,
+                            { backgroundColor: theme.surface, borderColor: theme.divider },
+                        ]}
+                    >
+                        {item.eyebrow ? (
+                            <Text style={[styles.eyebrow, { color: theme.textSecondary }]} numberOfLines={1}>
+                                {item.eyebrow}
+                            </Text>
+                        ) : null}
+                        <Text style={[styles.editorialTitle, { color: theme.textPrimary }]} numberOfLines={1}>
                             {item.title}
                         </Text>
                         {item.subtitle ? (
-                            <Text style={styles.cardSubtitle} numberOfLines={1}>
+                            <Text style={[styles.editorialSub, { color: theme.textSecondary }]} numberOfLines={1}>
+                                {item.subtitle}
+                            </Text>
+                        ) : null}
+                        {item.artworkUrl ? (
+                            <Image
+                                source={{ uri: item.artworkUrl }}
+                                style={[styles.editorialArt, { backgroundColor: theme.surfaceElevated }]}
+                            />
+                        ) : (
+                            <View
+                                style={[
+                                    styles.editorialArt,
+                                    styles.placeholder,
+                                    { backgroundColor: theme.surfaceElevated },
+                                ]}
+                            >
+                                <Music size={40} color={theme.textSecondary} />
+                            </View>
+                        )}
+                    </Pressable>
+                )}
+            />
+        </View>
+    );
+};
+
+export const Shelf: React.FC<{ title: string; cards: ShelfCard[] }> = ({ title, cards }) => {
+    const theme = useTheme();
+    if (cards.length === 0) return null;
+
+    return (
+        <View style={styles.section}>
+            <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>{title}</Text>
+            <FlatList
+                horizontal
+                data={cards}
+                keyExtractor={(item) => item.key}
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.row}
+                renderItem={({ item }) => (
+                    <Pressable onPress={item.onPress} style={styles.card}>
+                        {item.artworkUrl ? (
+                            <Image
+                                source={{ uri: item.artworkUrl }}
+                                style={[styles.art, { backgroundColor: theme.surface }]}
+                            />
+                        ) : (
+                            <View style={[styles.art, styles.placeholder, { backgroundColor: theme.surface }]}>
+                                <Music size={34} color={theme.textSecondary} />
+                            </View>
+                        )}
+                        <Text style={[styles.cardTitle, { color: theme.textPrimary }]} numberOfLines={1}>
+                            {item.title}
+                        </Text>
+                        {item.subtitle ? (
+                            <Text style={[styles.cardSub, { color: theme.textSecondary }]} numberOfLines={1}>
                                 {item.subtitle}
                             </Text>
                         ) : null}
@@ -70,34 +110,46 @@ export const Shelf: React.FC<{ title: string; cards: ShelfCard[] }> = ({ title, 
     );
 };
 
-/** Softly tinted mix cards ("Made For You"). */
 export const MixShelf: React.FC<{ title: string; cards: ShelfCard[] }> = ({ title, cards }) => {
     const theme = useTheme();
     if (cards.length === 0) return null;
+
     return (
         <View style={styles.section}>
-            <SectionTitle title={title} />
+            <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>{title}</Text>
             <FlatList
                 horizontal
                 data={cards}
-                keyExtractor={(c) => c.key}
+                keyExtractor={(item) => item.key}
                 showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.shelfContent}
+                contentContainerStyle={styles.row}
                 renderItem={({ item }) => (
-                    <Pressable style={styles.mixCard} onPress={item.onPress}>
+                    <Pressable
+                        onPress={item.onPress}
+                        style={[styles.mixCard, { backgroundColor: theme.surface }]}
+                    >
                         {item.artworkUrl ? (
-                            <Image source={{ uri: item.artworkUrl }} style={StyleSheet.absoluteFill} />
-                        ) : null}
-                        <LinearGradient
-                            colors={[withAlpha(theme.accent, 0.35), 'rgba(0,0,0,0.30)', 'rgba(0,0,0,0.85)']}
-                            style={StyleSheet.absoluteFill}
-                        />
-                        <View style={styles.mixText}>
-                            <Text style={styles.mixTitle} numberOfLines={2}>
+                            <Image
+                                source={{ uri: item.artworkUrl }}
+                                style={[styles.mixArt, { backgroundColor: theme.surfaceElevated }]}
+                            />
+                        ) : (
+                            <View
+                                style={[
+                                    styles.mixArt,
+                                    styles.placeholder,
+                                    { backgroundColor: theme.surfaceElevated },
+                                ]}
+                            >
+                                <Music size={36} color={theme.accent} />
+                            </View>
+                        )}
+                        <View style={styles.mixMeta}>
+                            <Text style={[styles.cardTitle, { color: theme.textPrimary }]} numberOfLines={1}>
                                 {item.title}
                             </Text>
                             {item.subtitle ? (
-                                <Text style={styles.mixSubtitle} numberOfLines={1}>
+                                <Text style={[styles.cardSub, { color: theme.textSecondary }]} numberOfLines={2}>
                                     {item.subtitle}
                                 </Text>
                             ) : null}
@@ -110,23 +162,31 @@ export const MixShelf: React.FC<{ title: string; cards: ShelfCard[] }> = ({ titl
 };
 
 const styles = StyleSheet.create({
-    section: { marginTop: 28 },
-    sectionHeader: { paddingHorizontal: 20, marginBottom: 12 },
-    sectionTitle: { color: COLORS.textPrimary, fontSize: 22, fontWeight: '800' },
-    sectionSubtitle: { color: COLORS.textSecondary, fontSize: 13, marginTop: 2 },
-    shelfContent: { paddingHorizontal: 20, gap: 14 },
-    card: { width: CARD },
-    cardTitle: { color: COLORS.textPrimary, fontSize: 15, fontWeight: '600', marginTop: 8 },
-    cardSubtitle: { color: COLORS.textSecondary, fontSize: 13, marginTop: 1 },
-    mixCard: {
-        width: 150,
-        height: 150,
-        borderRadius: BORDER_RADIUS.lg,
-        overflow: 'hidden',
-        backgroundColor: COLORS.surface,
-        justifyContent: 'flex-end',
+    section: { marginTop: 26 },
+    sectionTitle: {
+        fontSize: 22,
+        fontWeight: '800',
+        letterSpacing: -0.3,
+        paddingHorizontal: 20,
+        marginBottom: 12,
     },
-    mixText: { padding: 12 },
-    mixTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '800' },
-    mixSubtitle: { color: 'rgba(255,255,255,0.75)', fontSize: 12, marginTop: 2 },
+    row: { paddingHorizontal: 20, gap: 14 },
+    editorialCard: {
+        width: 236,
+        borderRadius: BORDER_RADIUS.lg,
+        padding: 12,
+        borderWidth: StyleSheet.hairlineWidth,
+    },
+    eyebrow: { fontSize: 11, fontWeight: '700', letterSpacing: 0.6, textTransform: 'uppercase' },
+    editorialTitle: { fontSize: 17, fontWeight: '700', marginTop: 3 },
+    editorialSub: { fontSize: 14, marginTop: 1, marginBottom: 10 },
+    editorialArt: { width: '100%', height: 212, borderRadius: BORDER_RADIUS.md },
+    card: { width: 150 },
+    art: { width: 150, height: 150, borderRadius: 10 },
+    placeholder: { alignItems: 'center', justifyContent: 'center' },
+    cardTitle: { fontSize: 14, fontWeight: '600', marginTop: 7 },
+    cardSub: { fontSize: 13, marginTop: 2 },
+    mixCard: { width: 168, borderRadius: BORDER_RADIUS.md, overflow: 'hidden' },
+    mixArt: { width: 168, height: 168 },
+    mixMeta: { padding: 10 },
 });

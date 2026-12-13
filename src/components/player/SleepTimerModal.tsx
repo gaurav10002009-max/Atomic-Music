@@ -1,6 +1,6 @@
 import React from 'react';
 import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { BORDER_RADIUS, COLORS, SPACING } from '../../config/theme';
+import { BORDER_RADIUS, SPACING } from '../../config/theme';
 import { SleepTimerOption } from '../../hooks/useSleepTimer';
 import { useTheme } from '../../hooks/useTheme';
 
@@ -24,8 +24,11 @@ const SleepTimerModal: React.FC<SleepTimerModalProps> = ({ visible, activeOption
     return (
         <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
             <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onClose}>
-                <View style={styles.sheet} onStartShouldSetResponder={() => true}>
-                    <Text style={styles.title}>Sleep Timer</Text>
+                <View
+                    style={[styles.sheet, { backgroundColor: theme.surface }]}
+                    onStartShouldSetResponder={() => true}
+                >
+                    <Text style={[styles.title, { color: theme.textPrimary }]}>Sleep Timer</Text>
                     {OPTIONS.map((opt) => {
                         const isSelected = activeOption === opt.value && opt.value !== null;
                         return (
@@ -40,8 +43,9 @@ const SleepTimerModal: React.FC<SleepTimerModalProps> = ({ visible, activeOption
                                 <Text
                                     style={[
                                         styles.optionText,
+                                        { color: theme.textPrimary },
                                         isSelected && { color: theme.accent, fontWeight: '700' },
-                                        opt.value === null && { color: COLORS.textSecondary },
+                                        opt.value === null && { color: theme.textSecondary },
                                     ]}
                                 >
                                     {opt.label}
@@ -62,14 +66,12 @@ const styles = StyleSheet.create({
         justifyContent: 'flex-end',
     },
     sheet: {
-        backgroundColor: COLORS.surface,
         borderTopLeftRadius: BORDER_RADIUS.xl,
         borderTopRightRadius: BORDER_RADIUS.xl,
         padding: SPACING.lg,
         paddingBottom: SPACING.xl,
     },
     title: {
-        color: COLORS.textPrimary,
         fontSize: 18,
         fontWeight: '700',
         marginBottom: SPACING.md,
@@ -81,7 +83,6 @@ const styles = StyleSheet.create({
         borderRadius: BORDER_RADIUS.md,
     },
     optionText: {
-        color: COLORS.textPrimary,
         fontSize: 16,
     },
 });

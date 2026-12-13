@@ -1,3 +1,4 @@
+import axios from 'axios';
 import * as FileSystem from 'expo-file-system';
 import { getYTStream } from '../api/ytmusic';
 import { SaavnBitrate, getSaavnSongsByIds, getSaavnStreamUrl } from '../api/saavn';
@@ -12,7 +13,6 @@ import { mapLimit } from '../utils/async';
 export interface ResolvedStream {
     url: string;
     userAgent?: string;
-    /** kbps, when known */
     bitrate?: number;
     source: 'offline' | 'saavn' | 'ytmusic';
 }
@@ -29,9 +29,8 @@ const SAFETY_MARGIN_MS = 5 * 60 * 1000;
 const memory = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<ResolvedStream | null>>();
 
-const cacheKey = (track: UnifiedTrack, quality: AudioQuality) => `stream:v1:${track.id}:${quality}`;
+const cacheKey = (track: UnifiedTrack, quality: AudioQuality) => `stream:v2:${track.id}:${quality}`;
 
-/** Signed CDN URLs carry their expiry; use it (minus a margin) so cached links never go stale. */
 const ttlFor = (url: string): number => {
     const match = url.match(/[?&](?:expires?|exp)=(\d{9,11})/i);
     if (match) {
@@ -58,6 +57,23 @@ const getOfflineUri = async (track: UnifiedTrack): Promise<string | null> => {
     }
 };
 
+const verifyStreamUrl = async (url: string, userAgent?: string): Promise<boolean> => {
+    try {
+        const res = await axios.get(url, {
+            timeout: 3500,
+            responseType: 'arraybuffer',
+            headers: {
+                ...(userAgent ? { 'User-Agent': userAgent } : {}),
+                Range: 'bytes=0-1',
+            },
+            validateStatus: (status) => status >= 200 && status < 400,
+        });
+        return res.status >= 200 && res.status < 400;
+    } catch {
+        return false;
+    }
+};
+
 const resolveSaavn = async (track: UnifiedTrack, quality: AudioQuality): Promise<ResolvedStream | null> => {
     let encrypted = track.encryptedMediaUrl;
     let has320 = track.hasHighQuality;
@@ -72,7 +88,7 @@ const resolveSaavn = async (track: UnifiedTrack, quality: AudioQuality): Promise
             const url = await getSaavnStreamUrl(encrypted, bitrate, track.providerTrackId);
             if (url) return { url, bitrate: Number(bitrate), source: 'saavn' };
         } catch {
-            // try the next (lower) bitrate
+            // try the next lower bitrate
         }
     }
     return null;
@@ -93,9 +109,16 @@ const resolveViaSaavnMatch = async (
 const resolveYouTube = async (videoId: string): Promise<ResolvedStream | null> => {
     try {
         const stream = await getYTStream(videoId);
-        return stream
-            ? { url: stream.url, userAgent: stream.userAgent, bitrate: stream.bitrate, source: 'ytmusic' }
-            : null;
+        if (!stream) return null;
+        // Guard against 403 Forbidden before TrackPlayer loads the URL
+        const reachable = await verifyStreamUrl(stream.url, stream.userAgent);
+        if (!reachable) return null;
+        return {
+            url: stream.url,
+            userAgent: stream.userAgent,
+            bitrate: stream.bitrate,
+            source: 'ytmusic',
+        };
     } catch {
         return null;
     }
@@ -114,13 +137,13 @@ const resolveUncached = async (
     track: UnifiedTrack,
     quality: AudioQuality
 ): Promise<ResolvedStream | null> => {
+    if (track.providerId === 'ytmusic') {
+        // Try ANDROID_VR Innertube client first; if it fails or 403s, fall back to JioSaavn match
+        return (await resolveYouTube(track.providerTrackId)) ?? (await resolveViaSaavnMatch(track, quality));
+    }
     if (track.providerId === 'saavn') {
         return (await resolveSaavn(track, quality)) ?? (await resolveViaYouTubeMatch(track));
     }
-    if (track.providerId === 'ytmusic') {
-        return (await resolveViaSaavnMatch(track, quality)) ?? (await resolveYouTube(track.providerTrackId));
-    }
-    // legacy rows from removed providers: match by title/artist
     return (await resolveViaSaavnMatch(track, quality)) ?? (await resolveViaYouTubeMatch(track));
 };
 
@@ -172,7 +195,6 @@ export const invalidateStream = async (track: UnifiedTrack): Promise<void> => {
     }
 };
 
-/** Warm the cache so tapping a track starts instantly. */
 export const prefetchStreams = (tracks: UnifiedTrack[]): void => {
     void mapLimit(tracks, 2, (t) => resolveStream(t).catch(() => null));
 };

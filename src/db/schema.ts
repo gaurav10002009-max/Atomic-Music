@@ -32,6 +32,24 @@ export const SCHEMA_STATEMENTS = [
         FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
         FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
     );`,
+    `CREATE TABLE IF NOT EXISTS saved_albums (
+        id TEXT PRIMARY KEY,
+        provider_id TEXT NOT NULL,
+        provider_album_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        artist TEXT NOT NULL,
+        artwork_url TEXT,
+        year TEXT,
+        saved_at INTEGER NOT NULL
+    );`,
+    `CREATE TABLE IF NOT EXISTS saved_album_tracks (
+        album_id TEXT NOT NULL,
+        track_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        PRIMARY KEY (album_id, track_id),
+        FOREIGN KEY (album_id) REFERENCES saved_albums(id) ON DELETE CASCADE,
+        FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
+    );`,
     `CREATE TABLE IF NOT EXISTS favorites (
         track_id TEXT PRIMARY KEY,
         favorited_at INTEGER NOT NULL,
@@ -55,6 +73,10 @@ export const SCHEMA_STATEMENTS = [
         fetched_at INTEGER NOT NULL,
         FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
     );`,
+    `CREATE TABLE IF NOT EXISTS search_history (
+        query TEXT PRIMARY KEY,
+        searched_at INTEGER NOT NULL
+    );`,
     `CREATE TABLE IF NOT EXISTS app_settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -68,4 +90,6 @@ export const SCHEMA_STATEMENTS = [
     `CREATE INDEX IF NOT EXISTS idx_history_track ON playback_history(track_id);`,
     `CREATE INDEX IF NOT EXISTS idx_history_time ON playback_history(played_at);`,
     `CREATE INDEX IF NOT EXISTS idx_playlist_tracks_pos ON playlist_tracks(playlist_id, position);`,
+    `CREATE INDEX IF NOT EXISTS idx_search_history_time ON search_history(searched_at DESC);`,
+    `CREATE INDEX IF NOT EXISTS idx_saved_albums_time ON saved_albums(saved_at DESC);`,
 ];

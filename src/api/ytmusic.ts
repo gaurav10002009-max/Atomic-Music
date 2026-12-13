@@ -14,6 +14,14 @@ export interface YTTrack {
     thumbnail?: string;
 }
 
+export interface YTAlbum {
+    browseId: string;
+    title: string;
+    artist: string;
+    year?: string;
+    thumbnail?: string;
+}
+
 let visitorData: string | undefined;
 
 const clientVersion = (): string => {
@@ -23,7 +31,7 @@ const clientVersion = (): string => {
 };
 
 const http = axios.create({
-    timeout: 7000,
+    timeout: 8000,
     headers: {
         'Content-Type': 'application/json',
         Origin: 'https://music.youtube.com',
@@ -38,6 +46,7 @@ const post = async (endpoint: string, body: Record<string, unknown>): Promise<an
         clientName: 'WEB_REMIX',
         clientVersion: clientVersion(),
         hl: 'en',
+        gl: 'IN',
     };
     if (visitorData) client.visitorData = visitorData;
     const res = await http.post(
@@ -144,7 +153,7 @@ const parseListItem = (item: any): YTTrack | null => {
 
     const videoType: string | undefined =
         watch?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType;
-    if (videoType && !OFFICIAL_TYPES.includes(videoType)) return null; // skip user uploads
+    if (videoType && !OFFICIAL_TYPES.includes(videoType)) return null;
 
     const sub = parseSubtitle(cols[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs);
     const fixed = item?.fixedColumns?.[0]?.musicResponsiveListItemFixedColumnRenderer?.text?.runs?.[0]?.text;
@@ -155,6 +164,52 @@ const parseListItem = (item: any): YTTrack | null => {
         album: sub.album ? decodeEntities(sub.album) : undefined,
         durationSec: sub.durationSec || parseDuration(fixed),
         thumbnail: lastThumbnail(item?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails),
+    };
+};
+
+const parseTwoRowTrack = (item: any): YTTrack | null => {
+    const titleRuns = item?.title?.runs;
+    const title: string | undefined = titleRuns?.[0]?.text;
+    const watch =
+        item?.navigationEndpoint?.watchEndpoint ??
+        item?.thumbnailOverlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
+            ?.playNavigationEndpoint?.watchEndpoint;
+    const videoId: string | undefined = watch?.videoId;
+    if (!title || !videoId) return null;
+    const sub = parseSubtitle(item?.subtitle?.runs);
+    return {
+        videoId,
+        title: decodeEntities(title),
+        artist: decodeEntities(sub.artist),
+        album: sub.album ? decodeEntities(sub.album) : undefined,
+        durationSec: sub.durationSec,
+        thumbnail: lastThumbnail(item?.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails),
+    };
+};
+
+const parseTwoRowAlbum = (item: any): YTAlbum | null => {
+    const browseEndpoint = item?.navigationEndpoint?.browseEndpoint;
+    const browseId: string | undefined = browseEndpoint?.browseId;
+    const title: string | undefined = item?.title?.runs?.[0]?.text;
+    if (!browseId || !title) return null;
+    const pageType =
+        browseEndpoint?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType;
+    if (pageType && pageType !== 'MUSIC_PAGE_TYPE_ALBUM' && !browseId.startsWith('MPRE')) {
+        return null;
+    }
+    if (!pageType && !browseId.startsWith('MPRE')) return null;
+
+    const groups = splitGroups(item?.subtitle?.runs);
+    const yearGroup = groups.find((g) => /^\d{4}$/.test(g.text));
+    const artistGroup = groups.find(
+        (g) => !/^\d{4}$/.test(g.text) && !/^(?:Album|EP|Single)$/i.test(g.text)
+    );
+    return {
+        browseId,
+        title: decodeEntities(title),
+        artist: decodeEntities(artistGroup?.text ?? ''),
+        year: yearGroup?.text,
+        thumbnail: lastThumbnail(item?.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails),
     };
 };
 
@@ -190,6 +245,33 @@ export const searchYTMusicSongs = async (query: string, limit = 20): Promise<YTT
     return unique(collect(data, 'musicResponsiveListItemRenderer').map(parseListItem)).slice(0, limit);
 };
 
+export const getYTSearchSuggestions = async (query: string): Promise<string[]> => {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    try {
+        const data = await post('music/get_search_suggestions', { input: trimmed });
+        const renderers = [
+            ...collect(data, 'searchSuggestionRenderer'),
+            ...collect(data, 'historySuggestionRenderer'),
+        ];
+        const out: string[] = [];
+        const seen = new Set<string>();
+        for (const r of renderers) {
+            const text = (r?.suggestion?.runs ?? [])
+                .map((run: any) => run?.text ?? '')
+                .join('')
+                .trim();
+            if (text && !seen.has(text.toLowerCase())) {
+                seen.add(text.toLowerCase());
+                out.push(decodeEntities(text));
+            }
+        }
+        return out.slice(0, 8);
+    } catch {
+        return [];
+    }
+};
+
 /** YouTube Music "Up Next" radio for a video. */
 export const getYTRadio = async (videoId: string, limit = 25): Promise<YTTrack[]> => {
     const data = await post('next', {
@@ -209,18 +291,109 @@ export const getYTCharts = async (limit = 25): Promise<YTTrack[]> => {
     return unique(collect(data, 'musicResponsiveListItemRenderer').map(parseListItem)).slice(0, limit);
 };
 
+export const getYTHomeBrowse = async (): Promise<{
+    tracks: YTTrack[];
+    albums: YTAlbum[];
+}> => {
+    const data = await post('browse', { browseId: 'FEmusic_home' });
+    const twoRow = collect(data, 'musicTwoRowItemRenderer');
+    const listItems = collect(data, 'musicResponsiveListItemRenderer');
+    const tracks = unique([
+        ...listItems.map(parseListItem),
+        ...twoRow.map(parseTwoRowTrack),
+    ]).slice(0, 30);
+
+    const albumSeen = new Set<string>();
+    const albums: YTAlbum[] = [];
+    for (const item of twoRow) {
+        const album = parseTwoRowAlbum(item);
+        if (album && !albumSeen.has(album.browseId)) {
+            albumSeen.add(album.browseId);
+            albums.push(album);
+        }
+    }
+    return { tracks, albums: albums.slice(0, 20) };
+};
+
+export const getYTAlbumTracks = async (
+    browseId: string
+): Promise<{
+    title: string;
+    artist: string;
+    year?: string;
+    thumbnail?: string;
+    tracks: YTTrack[];
+}> => {
+    const data = await post('browse', { browseId });
+    const header =
+        collect(data, 'musicResponsiveHeaderRenderer')[0] ??
+        collect(data, 'musicDetailHeaderRenderer')[0];
+    const title = decodeEntities(header?.title?.runs?.[0]?.text ?? 'Album');
+    const subtitleGroups = splitGroups(header?.subtitle?.runs ?? header?.straplineTextOne?.runs);
+    const artist = decodeEntities(subtitleGroups[0]?.text ?? '');
+    const year = subtitleGroups.find((g) => /^\d{4}$/.test(g.text))?.text;
+    const thumbnail = lastThumbnail(
+        header?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails ??
+            header?.thumbnail?.croppedSquareThumbnailRenderer?.thumbnail?.thumbnails
+    );
+
+    const items = collect(data, 'musicResponsiveListItemRenderer');
+    const rawTracks = items.map(parseListItem);
+    const tracks = unique(
+        rawTracks.map((t) =>
+            t
+                ? {
+                      ...t,
+                      artist: t.artist || artist,
+                      album: t.album || title,
+                      thumbnail: t.thumbnail || thumbnail,
+                  }
+                : null
+        )
+    );
+    return { title, artist, year, thumbnail, tracks };
+};
+
+export const getYTLyrics = async (videoId: string): Promise<string | null> => {
+    try {
+        const nextData = await post('next', { videoId });
+        const tabs = collect(nextData, 'tabRenderer');
+        let lyricsBrowseId: string | undefined;
+        for (const tab of tabs) {
+            const bid = tab?.endpoint?.browseEndpoint?.browseId;
+            if (typeof bid === 'string' && (bid.startsWith('MPLYt') || tab?.title === 'Lyrics')) {
+                lyricsBrowseId = bid;
+                break;
+            }
+        }
+        if (!lyricsBrowseId) return null;
+
+        const browseData = await post('browse', { browseId: lyricsBrowseId });
+        const descShelves = collect(browseData, 'musicDescriptionShelfRenderer');
+        for (const shelf of descShelves) {
+            const runs = shelf?.description?.runs;
+            if (Array.isArray(runs) && runs.length > 0) {
+                const text = runs.map((r: any) => r?.text ?? '').join('').trim();
+                if (text.length > 0) return decodeEntities(text);
+            }
+        }
+        return null;
+    } catch {
+        return null;
+    }
+};
+
 export interface YTStream {
     url: string;
     userAgent: string;
     bitrate: number;
 }
 
-const VR_VERSION = '1.65.10';
-const VR_USER_AGENT = `com.google.android.apps.youtube.vr.oculus/${VR_VERSION} (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip`;
+const VR_VERSION = '1.60.19';
+export const VR_USER_AGENT = `com.google.android.apps.youtube.vr.oculus/${VR_VERSION} (Linux; U; Android 12L; Quest 3 Build/SQ3A.220605.009.A1) gzip`;
 
 /**
- * Best-effort direct audio URL (last-resort fallback only: YouTube rotates which clients
- * may stream without a PO token, so this can stop working without any app change).
+ * Resolve direct audio URL via YouTube's ANDROID_VR Innertube client.
  */
 export const getYTStream = async (videoId: string): Promise<YTStream | null> => {
     if (!visitorData) {
@@ -239,6 +412,7 @@ export const getYTStream = async (videoId: string): Promise<YTStream | null> => 
         osVersion: '12L',
         androidSdkVersion: 32,
         hl: 'en',
+        gl: 'IN',
     };
     if (visitorData) client.visitorData = visitorData;
     const headers: Record<string, string> = {
@@ -252,12 +426,21 @@ export const getYTStream = async (videoId: string): Promise<YTStream | null> => 
     const res = await axios.post(
         'https://www.youtube.com/youtubei/v1/player',
         { context: { client }, videoId, contentCheckOk: true, racyCheckOk: true },
-        { timeout: 7000, params: { prettyPrint: 'false' }, headers }
+        { timeout: 8000, params: { prettyPrint: 'false' }, headers }
     );
     const formats: any[] = res.data?.streamingData?.adaptiveFormats ?? [];
-    const audio = formats
+    const mp4Audio = formats
         .filter((f) => typeof f?.url === 'string' && String(f?.mimeType).startsWith('audio/mp4'))
         .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0))[0];
-    if (!audio) return null;
-    return { url: audio.url, userAgent: VR_USER_AGENT, bitrate: Math.round((audio.bitrate ?? 0) / 1000) };
+    const anyAudio =
+        mp4Audio ??
+        formats
+            .filter((f) => typeof f?.url === 'string' && String(f?.mimeType).startsWith('audio/'))
+            .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0))[0];
+    if (!anyAudio) return null;
+    return {
+        url: anyAudio.url,
+        userAgent: VR_USER_AGENT,
+        bitrate: Math.round((anyAudio.bitrate ?? 0) / 1000),
+    };
 };

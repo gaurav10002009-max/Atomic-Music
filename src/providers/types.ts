@@ -12,9 +12,9 @@ export interface UnifiedTrack {
     duration: number;
     artworkUrl?: string;
     /** Kept for DB compatibility; streams are resolved at play time. */
-    streamUrl: string;
+    streamUrl?: string;
     localPath?: string;
-    isOffline: boolean;
+    isOffline?: boolean;
     language?: string;
     year?: string;
     /** JioSaavn only: lets us ask for a signed stream URL without another lookup. */

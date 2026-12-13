@@ -5,7 +5,7 @@
         "version": "1.0.0",
         "orientation": "portrait",
         "icon": "./assets/icon.png",
-        "userInterfaceStyle": "dark",
+        "userInterfaceStyle": "automatic",
         "backgroundColor": "#000000",
         "newArchEnabled": false,
         "splash": {
@@ -26,6 +26,7 @@
             "package": "com.atomic.music",
             "permissions": [
                 "android.permission.INTERNET",
+                "android.permission.RECORD_AUDIO",
                 "android.permission.FOREGROUND_SERVICE",
                 "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
                 "android.permission.WAKE_LOCK"
@@ -45,7 +46,17 @@
                     }
                 }
             ],
-            "expo-sqlite"
+            "expo-sqlite",
+            [
+                "expo-speech-recognition",
+                {
+                    "microphonePermission": "Allow Atomic Music to use the microphone for voice search.",
+                    "speechRecognitionPermission": "Allow Atomic Music to recognize your speech for music search.",
+                    "androidSpeechServicePackages": [
+                        "com.google.android.googlequicksearchbox"
+                    ]
+                }
+            ]
         ]
     }
 }

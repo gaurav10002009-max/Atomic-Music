@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { decodeEntities } from '../utils/text';
+import { decodeEntities, resizeArtwork } from '../utils/text';
 
 const API_URL = 'https://www.jiosaavn.com/api.php';
 const BASE_PARAMS = { _format: 'json', _marker: '0', api_version: '4', ctx: 'web6dot0' };
@@ -21,7 +21,6 @@ export interface SaavnSong {
     image?: string;
     year?: string;
     language?: string;
-    // legacy (non api_version=4) shapes, returned by some radio endpoints
     song?: string;
     primary_artists?: string;
     album?: string;
@@ -41,8 +40,18 @@ export interface SaavnSong {
     };
 }
 
+export interface SaavnAlbum {
+    id: string;
+    title: string;
+    artist: string;
+    image?: string;
+    year?: string;
+    language?: string;
+    token?: string;
+}
+
 const http = axios.create({
-    timeout: 7000,
+    timeout: 8000,
     responseType: 'text',
     transformResponse: (data: unknown) => data,
     headers: {
@@ -81,9 +90,38 @@ const asSongs = (data: unknown): SaavnSong[] => {
     ) as SaavnSong[];
 };
 
+const tokenFromUrl = (url?: string): string =>
+    url ? url.replace(/\/+$/, '').split('/').pop() ?? '' : '';
+
+const parseAlbum = (a: any): SaavnAlbum | null => {
+    if (!a || typeof a !== 'object') return null;
+    const id = String(a.id ?? a.albumid ?? '');
+    const title = decodeEntities(a.title ?? a.name ?? '');
+    if (!id || !title) return null;
+    const artistsArr = a?.more_info?.artistMap?.primary_artists ?? a?.more_info?.artistMap?.artists;
+    const artist = Array.isArray(artistsArr) && artistsArr.length > 0
+        ? artistsArr.map((x: any) => decodeEntities(x?.name)).filter(Boolean).join(', ')
+        : decodeEntities(a.subtitle ?? a.primary_artists ?? a.more_info?.music ?? '');
+    return {
+        id,
+        title,
+        artist,
+        image: resizeArtwork(a.image, 500),
+        year: a.year ? String(a.year) : undefined,
+        language: a.language ? String(a.language) : undefined,
+        token: tokenFromUrl(a.perma_url),
+    };
+};
+
 export const searchSaavnSongs = async (query: string, limit = 20): Promise<SaavnSong[]> => {
     const data = await call('search.getResults', { q: query, p: 1, n: limit });
     return asSongs(data?.results ?? data);
+};
+
+export const searchSaavnAlbums = async (query: string, limit = 12): Promise<SaavnAlbum[]> => {
+    const data = await call('search.getAlbumResults', { q: query, p: 1, n: limit });
+    const results = Array.isArray(data?.results) ? data.results : [];
+    return results.map(parseAlbum).filter((x: SaavnAlbum | null): x is SaavnAlbum => x !== null);
 };
 
 export const getSaavnSongsByIds = async (ids: string[]): Promise<SaavnSong[]> => {
@@ -107,17 +145,43 @@ export const getSaavnPlaylistSongs = async (token: string, limit = 30): Promise<
     return asSongs(data?.list ?? data?.songs ?? []);
 };
 
+export const getSaavnAlbumSongs = async (
+    albumId: string,
+    token?: string
+): Promise<{ album: SaavnAlbum | null; tracks: SaavnSong[] }> => {
+    const data = token
+        ? await call('webapi.get', { token, type: 'album', includeMetaTags: 0 })
+        : await call('content.getAlbumDetails', { albumid: albumId });
+    const album = parseAlbum(data);
+    const tracks = asSongs(data?.list ?? data?.songs ?? []);
+    return { album, tracks };
+};
+
 export const getSaavnTrending = (limit = 25): Promise<SaavnSong[]> =>
     getSaavnPlaylistSongs(TRENDING_PLAYLIST_TOKEN, limit);
+
+export const getSaavnLaunchData = async (): Promise<{
+    albums: SaavnAlbum[];
+    trending: SaavnSong[];
+}> => {
+    try {
+        const data = await call('webapi.getLaunchData', {});
+        const rawAlbums = Array.isArray(data?.new_albums) ? data.new_albums : [];
+        const albums = rawAlbums
+            .map(parseAlbum)
+            .filter((x: SaavnAlbum | null): x is SaavnAlbum => x !== null);
+        const trending = asSongs(data?.new_trending ?? []);
+        return { albums, trending };
+    } catch {
+        return { albums: [], trending: [] };
+    }
+};
 
 export interface SaavnChart {
     id: string;
     title: string;
     token: string;
 }
-
-const tokenFromUrl = (url?: string): string =>
-    url ? url.replace(/\/+$/, '').split('/').pop() ?? '' : '';
 
 export const getSaavnCharts = async (): Promise<SaavnChart[]> => {
     const data = await call('content.getCharts');

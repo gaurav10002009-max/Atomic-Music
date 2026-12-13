@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { ACCENT_OPTIONS, DEFAULT_ACCENT } from '../config/theme';
+import { ACCENT_OPTIONS, DEFAULT_ACCENT, ThemeMode } from '../config/theme';
 import { getDatabase } from '../db/database';
 
 export type AudioQuality = 'high' | 'medium' | 'low';
@@ -7,13 +7,16 @@ export type AudioQuality = 'high' | 'medium' | 'low';
 interface PreferencesState {
     audioQuality: AudioQuality;
     accentColor: string;
+    themeMode: ThemeMode;
     loaded: boolean;
     loadPreferences: () => Promise<void>;
     setAudioQuality: (quality: AudioQuality) => Promise<void>;
     setAccentColor: (color: string) => Promise<void>;
+    setThemeMode: (mode: ThemeMode) => Promise<void>;
 }
 
 const QUALITIES: AudioQuality[] = ['high', 'medium', 'low'];
+const THEMES: ThemeMode[] = ['amoled', 'dark', 'light'];
 
 const saveSetting = async (key: string, value: string) => {
     try {
@@ -30,6 +33,7 @@ const saveSetting = async (key: string, value: string) => {
 export const usePreferencesStore = create<PreferencesState>((set) => ({
     audioQuality: 'high',
     accentColor: DEFAULT_ACCENT,
+    themeMode: 'amoled',
     loaded: false,
 
     loadPreferences: async () => {
@@ -41,10 +45,12 @@ export const usePreferencesStore = create<PreferencesState>((set) => ({
             const map = new Map(rows.map((r) => [r.key, r.value]));
             const quality = map.get('audio_quality') as AudioQuality | undefined;
             const accent = map.get('accent_color');
+            const theme = map.get('theme_mode') as ThemeMode | undefined;
             set({
                 audioQuality: quality && QUALITIES.includes(quality) ? quality : 'high',
                 accentColor:
                     accent && ACCENT_OPTIONS.some((o) => o.color === accent) ? accent : DEFAULT_ACCENT,
+                themeMode: theme && THEMES.includes(theme) ? theme : 'amoled',
                 loaded: true,
             });
         } catch (error) {
@@ -58,9 +64,13 @@ export const usePreferencesStore = create<PreferencesState>((set) => ({
         await saveSetting('audio_quality', quality);
     },
 
-    // The store updates first, so every themed component re-renders immediately.
     setAccentColor: async (color) => {
         set({ accentColor: color });
         await saveSetting('accent_color', color);
+    },
+
+    setThemeMode: async (mode) => {
+        set({ themeMode: mode });
+        await saveSetting('theme_mode', mode);
     },
 }));

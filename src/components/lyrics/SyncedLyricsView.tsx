@@ -8,7 +8,8 @@ import {
     View,
 } from 'react-native';
 import { SyncedLyricLine } from '../../api/lrclib';
-import { COLORS, SPACING } from '../../config/theme';
+import { SPACING } from '../../config/theme';
+import { useTheme } from '../../hooks/useTheme';
 import LyricsLine from './LyricsLine';
 
 interface SyncedLyricsViewProps {
@@ -26,6 +27,7 @@ const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
     loading,
     onSeekToMs,
 }) => {
+    const theme = useTheme();
     const listRef = useRef<FlatList<SyncedLyricLine>>(null);
 
     useEffect(() => {
@@ -41,8 +43,10 @@ const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
     if (loading) {
         return (
             <View style={styles.center}>
-                <ActivityIndicator size="large" color={COLORS.textPrimary} />
-                <Text style={styles.statusText}>Fetching lyrics from LRCLIB...</Text>
+                <ActivityIndicator size="large" color={theme.accent} />
+                <Text style={[styles.statusText, { color: theme.textSecondary }]}>
+                    Fetching lyrics...
+                </Text>
             </View>
         );
     }
@@ -73,14 +77,16 @@ const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
                 contentContainerStyle={styles.listContent}
                 showsVerticalScrollIndicator={false}
             >
-                <Text style={styles.plainText}>{plainLyrics}</Text>
+                <Text style={[styles.plainText, { color: theme.textPrimary }]}>{plainLyrics}</Text>
             </ScrollView>
         );
     }
 
     return (
         <View style={styles.center}>
-            <Text style={styles.statusText}>No lyrics found for this track.</Text>
+            <Text style={[styles.statusText, { color: theme.textSecondary }]}>
+                No lyrics found for this track.
+            </Text>
         </View>
     );
 };
@@ -93,7 +99,6 @@ const styles = StyleSheet.create({
         padding: SPACING.lg,
     },
     statusText: {
-        color: COLORS.textSecondary,
         fontSize: 14,
         marginTop: SPACING.sm,
         textAlign: 'center',
@@ -103,7 +108,6 @@ const styles = StyleSheet.create({
         paddingHorizontal: SPACING.md,
     },
     plainText: {
-        color: COLORS.textPrimary,
         fontSize: 20,
         fontWeight: '600',
         lineHeight: 30,
