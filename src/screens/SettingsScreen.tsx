@@ -22,6 +22,7 @@ import { removeOfflineTrack } from '../services/DownloadService';
 import * as StreamResolver from '../services/StreamResolver';
 import { useExtraPrefsStore } from '../store/extraPreferencesStore';
 import { AudioQuality, usePreferencesStore } from '../store/preferencesStore';
+import { tapHaptic } from '../utils/haptics';
 
 const QUALITY_OPTIONS: { value: AudioQuality; label: string; detail: string }[] = [
     { value: 'high', label: 'High', detail: '320 kbps' },
@@ -142,12 +143,20 @@ const SettingsScreen = () => {
                     })}
                     <View style={[styles.row, divider]}>
                         <Text style={[styles.rowLabel, { color: theme.textPrimary }]}>Autoplay</Text>
-                        <Switch value={autoplay} onValueChange={setAutoplay} {...switchProps} />
+                        <Switch
+                            value={autoplay}
+                            onValueChange={(next) => {
+                                tapHaptic();
+                                setAutoplay(next); // same persisted flag as the ∞ pill in the player queue
+                            }}
+                            {...switchProps}
+                        />
                     </View>
                 </View>
                 <Text style={[styles.footnote, { color: theme.textSecondary }]}>
                     Quality applies to songs you start next; if a song has no 320 kbps version the next best is used.
-                    Autoplay keeps similar music playing when your queue ends.
+                    Autoplay keeps similar music playing when your queue ends; when it is off, playback stops after the
+                    last song in your queue.
                 </Text>
 
                 {/* Appearance */}

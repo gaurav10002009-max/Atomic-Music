@@ -110,6 +110,7 @@ export const removeTrackFromPlaylist = async (
         'DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?;',
         [playlistId, trackId]
     );
+    await db.runAsync('UPDATE playlists SET updated_at = ? WHERE id = ?;', [Date.now(), playlistId]);
 };
 
 export const isFavorite = async (trackId: string): Promise<boolean> => {

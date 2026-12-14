@@ -1,6 +1,8 @@
 import TrackPlayer, { State, Track } from 'react-native-track-player';
 import { providerRegistry } from '../providers/ProviderRegistry';
 import { UnifiedTrack } from '../providers/types';
+import { useExtraPrefsStore } from '../store/extraPreferencesStore';
+import { usePlayerStore } from '../store/playerStore';
 import {
     bumpGeneration,
     fromQueueItem,
@@ -15,6 +17,9 @@ const DESIRED_UPCOMING = 5;
 const BUFFER_LOW = 6;
 
 let radioBuffer: UnifiedTrack[] = [];
+
+/** Single source of truth for Autoplay: the same persisted flag the Settings toggle and the queue pill write. */
+const isAutoplayEnabled = (): boolean => useExtraPrefsStore.getState().autoplay === true;
 
 /** Start a fresh play session: cancels pending background queue work and drops the radio buffer. */
 export const resetRadio = (): number => {
@@ -56,9 +61,16 @@ export const appendTracks = (tracks: UnifiedTrack[], gen: number = getGeneration
 /**
  * Autoplay: keep a few related songs queued after the current one so playback never stops.
  * Related songs come from JioSaavn recommendations + YouTube Music radio, seeded by the last queued track.
+ * Hard rule: when Autoplay is off nothing is ever appended here (checked again inside the queue task
+ * and after every await, so toggling it off mid-flight also cancels the top-up).
  */
-export const ensureUpNext = (minRemaining = 3): Promise<void> =>
-    runQueueTask(async () => {
+export const ensureUpNext = async (minRemaining = 3): Promise<void> => {
+    if (!isAutoplayEnabled()) {
+        radioBuffer = [];
+        return;
+    }
+    await runQueueTask(async () => {
+        if (!isAutoplayEnabled()) return;
         const gen = getGeneration();
         const [queue, index] = await Promise.all([
             TrackPlayer.getQueue(),
@@ -74,7 +86,7 @@ export const ensureUpNext = (minRemaining = 3): Promise<void> =>
             const buffered = new Set(radioBuffer.map((t) => t.id));
             try {
                 const related = await providerRegistry.getRelated(seed, 30);
-                if (gen !== getGeneration()) return;
+                if (gen !== getGeneration() || !isAutoplayEnabled()) return;
                 for (const t of related) {
                     if (!inQueue.has(t.id) && !buffered.has(t.id)) radioBuffer.push(t);
                 }
@@ -85,17 +97,18 @@ export const ensureUpNext = (minRemaining = 3): Promise<void> =>
 
         let need = DESIRED_UPCOMING - remaining;
         let rounds = 0;
-        while (need > 0 && radioBuffer.length > 0 && rounds < 3 && gen === getGeneration()) {
+        while (need > 0 && radioBuffer.length > 0 && rounds < 3 && gen === getGeneration() && isAutoplayEnabled()) {
             const batch = radioBuffer.splice(0, 4);
             need -= await addResolvedTracks(batch, gen);
             rounds++;
         }
         await syncStoreFromPlayer();
     });
+};
 
-/** Queue finished before the next song was ready: top up, then continue playing. */
+/** Queue finished before the next song was ready: top up (Autoplay only), then continue or stop cleanly. */
 export const handleQueueEnded = async (): Promise<void> => {
-    await ensureUpNext(1);
+    if (isAutoplayEnabled()) await ensureUpNext(1);
     const [queue, index, playback] = await Promise.all([
         TrackPlayer.getQueue(),
         TrackPlayer.getActiveTrackIndex(),
@@ -104,6 +117,13 @@ export const handleQueueEnded = async (): Promise<void> => {
     if (index !== undefined && index < queue.length - 1 && playback.state === State.Ended) {
         await TrackPlayer.skipToNext();
         await TrackPlayer.play();
+        return;
+    }
+    if (!isAutoplayEnabled()) {
+        // Autoplay off and nothing left to play: stop cleanly after the last queued song.
+        await TrackPlayer.pause().catch(() => undefined);
+        usePlayerStore.getState().setIsPlaying(false);
+        await syncStoreFromPlayer();
     }
 };
 

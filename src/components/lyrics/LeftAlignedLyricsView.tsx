@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTheme } from '../../hooks/useTheme';
+import { tapHaptic } from '../../utils/haptics';
 
 interface Props {
     syncedLines: any[];
@@ -22,6 +23,29 @@ const lineMs = (l: any): number | null => {
     }
     return null;
 };
+
+interface LineProps {
+    text: string;
+    ms: number | null;
+    active: boolean;
+    past: boolean;
+    color: string;
+    onSeekToMs: (ms: number) => void;
+}
+
+/** One lyric line. Memoised so a tick only re-renders the lines whose active/past state actually changed. */
+const LyricLine = React.memo(({ text, ms, active, past, color, onSeekToMs }: LineProps) => (
+    <Pressable
+        disabled={ms === null}
+        onPress={() => {
+            if (ms === null) return;
+            tapHaptic();
+            onSeekToMs(ms); // jumps playback straight to this line's timestampMs
+        }}
+    >
+        <Text style={[styles.line, { color, opacity: active ? 1 : past ? 0.45 : 0.3 }]}>{text}</Text>
+    </Pressable>
+));
 
 /** Large, bold, left-aligned synced lyrics that fill the middle of the player in Lyrics mode. */
 const LeftAlignedLyricsView: React.FC<Props> = ({
@@ -54,6 +78,10 @@ const LeftAlignedLyricsView: React.FC<Props> = ({
                 data={syncedLines}
                 keyExtractor={(_, i) => String(i)}
                 showsVerticalScrollIndicator={false}
+                windowSize={7}
+                initialNumToRender={14}
+                maxToRenderPerBatch={10}
+                removeClippedSubviews
                 contentContainerStyle={styles.listContent}
                 onScrollToIndexFailed={(info) =>
                     listRef.current?.scrollToOffset({
@@ -64,23 +92,15 @@ const LeftAlignedLyricsView: React.FC<Props> = ({
                 renderItem={({ item, index }) => {
                     const text = lineText(item);
                     if (!text) return <View style={styles.gap} />;
-                    const active = index === activeLineIndex;
-                    const past = activeLineIndex >= 0 && index < activeLineIndex;
-                    const ms = lineMs(item);
                     return (
-                        <Pressable disabled={ms === null} onPress={() => ms !== null && onSeekToMs(ms)}>
-                            <Text
-                                style={[
-                                    styles.line,
-                                    {
-                                        color: theme.textPrimary,
-                                        opacity: active ? 1 : past ? 0.45 : 0.3,
-                                    },
-                                ]}
-                            >
-                                {text}
-                            </Text>
-                        </Pressable>
+                        <LyricLine
+                            text={text}
+                            ms={lineMs(item)}
+                            active={index === activeLineIndex}
+                            past={activeLineIndex >= 0 && index < activeLineIndex}
+                            color={theme.textPrimary}
+                            onSeekToMs={onSeekToMs}
+                        />
                     );
                 }}
             />

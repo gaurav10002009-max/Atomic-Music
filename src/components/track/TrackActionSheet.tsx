@@ -25,18 +25,32 @@ import {
     Trash2,
 } from 'lucide-react-native';
 import * as playlistsDb from '../../db/queries/playlists';
-import { createPlaylist, getPlaylists, isFavorite, PlaylistRecord, toggleFavorite } from '../../db/queries/playlists';
+import {
+    createPlaylist,
+    getPlaylists,
+    isFavorite,
+    PlaylistRecord,
+    removeTrackFromPlaylist,
+    toggleFavorite,
+} from '../../db/queries/playlists';
 import { getStoredLocalPath } from '../../db/queries/tracks';
 import { useTheme } from '../../hooks/useTheme';
 import { UnifiedTrack } from '../../providers/types';
 import { playLast, playNext } from '../../services/AudioPlayerService';
 import { downloadTrackOffline } from '../../services/DownloadService';
+import { tapHaptic } from '../../utils/haptics';
 
 export interface TrackSheetOptions {
     /** When given, a downloaded track shows "Remove Download". */
     onRemoveDownload?: (track: UnifiedTrack) => void;
     /** Called after a download triggered from the sheet finishes. */
     onDownloaded?: (track: UnifiedTrack) => void;
+    /**
+     * Set when the sheet is opened from inside a user playlist. Adds a "Remove from Playlist" action that
+     * deletes the row from that playlist in SQLite and then calls `onRemovedFromPlaylist`.
+     */
+    playlistId?: string;
+    onRemovedFromPlaylist?: (track: UnifiedTrack) => void;
 }
 
 interface SheetState {
@@ -101,8 +115,17 @@ const TrackActionSheet: React.FC<{ state: SheetState | null; onClose: () => void
     };
 
     const handleFavorite = run(async () => {
+        tapHaptic();
         const now = await toggleFavorite(track);
         toast(now ? 'Added to Favorites' : 'Removed from Favorites');
+    });
+
+    const handleRemoveFromPlaylist = run(async () => {
+        if (!options.playlistId) return;
+        await removeTrackFromPlaylist(options.playlistId, track.id);
+        tapHaptic();
+        options.onRemovedFromPlaylist?.(track);
+        toast('Removed from playlist');
     });
 
     const handleDownload = run(async () => {
@@ -140,18 +163,24 @@ const TrackActionSheet: React.FC<{ state: SheetState | null; onClose: () => void
         }
     };
 
-    const actions: { key: string; label: string; icon: React.ReactNode; onPress: () => void }[] = [
+    const actions: { key: string; label: string; icon: React.ReactNode; onPress: () => void; destructive?: boolean }[] = [
         {
             key: 'next',
             label: 'Play Next',
             icon: <SkipForward size={22} color={theme.textPrimary} />,
-            onPress: run(() => playNext(track)),
+            onPress: run(() => {
+                tapHaptic();
+                return playNext(track);
+            }),
         },
         {
             key: 'last',
             label: 'Play Last',
             icon: <ChevronsDown size={22} color={theme.textPrimary} />,
-            onPress: run(() => playLast(track)),
+            onPress: run(() => {
+                tapHaptic();
+                return playLast(track);
+            }),
         },
         {
             key: 'playlist',
@@ -159,6 +188,17 @@ const TrackActionSheet: React.FC<{ state: SheetState | null; onClose: () => void
             icon: <ListMusic size={22} color={theme.textPrimary} />,
             onPress: () => void openPlaylists(),
         },
+        ...(options.playlistId
+            ? [
+                  {
+                      key: 'remove-from-playlist',
+                      label: 'Remove from Playlist',
+                      icon: <Trash2 size={22} color={theme.error} />,
+                      onPress: handleRemoveFromPlaylist,
+                      destructive: true,
+                  },
+              ]
+            : []),
         {
             key: 'favorite',
             label: favorited ? 'Remove from Favorites' : 'Favorite',
@@ -222,7 +262,12 @@ const TrackActionSheet: React.FC<{ state: SheetState | null; onClose: () => void
                             <Text
                                 style={[
                                     styles.actionLabel,
-                                    { color: a.key === 'download' && downloaded && options.onRemoveDownload ? theme.error : theme.textPrimary },
+                                    {
+                                        color:
+                                            a.destructive || (a.key === 'download' && downloaded && options.onRemoveDownload)
+                                                ? theme.error
+                                                : theme.textPrimary,
+                                    },
                                 ]}
                             >
                                 {a.label}

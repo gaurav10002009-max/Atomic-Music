@@ -6,12 +6,13 @@ import { usePlayerStore } from '../store/playerStore';
 import { attachPlaybackHandlers, playbackService } from './playbackService';
 import { applyRepeatMode } from './playerControls';
 import { appendTracks, ensureUpNext, resetRadio } from './RadioService';
-import { getGeneration, runQueueTask, syncStoreFromPlayer, toQueueItem } from './playerQueue';
+import { fromQueueItem, getGeneration, runQueueTask, syncStoreFromPlayer, toQueueItem } from './playerQueue';
 import { startPlaybackTracking } from './PlaybackTrackerService';
 import {
     ResolvedStream,
     getStreamSource,
     invalidateStream,
+    preResolveStream,
     resolveFallbackStream,
     resolveStreamDetailed,
 } from './StreamResolver';
@@ -56,6 +57,59 @@ const queueItemFor = (track: UnifiedTrack, stream: ResolvedStream) => {
 };
 let errorRecoveryAttached = false;
 let lastRecoveredId: string | null = null;
+
+/** Share of the current song after which the next song's stream is silently resolved and cached. */
+const PRELOAD_RATIO = 0.75;
+let prefetchAttached = false;
+/** Index of the active track the next-track warm-up already ran for (reset once progress drops below 75%). */
+let prefetchedForIndex = -1;
+
+/**
+ * Zero-gap transitions: at 75% progress resolve the NEXT queued track (cache hit when it is fresh). If the
+ * resolved URL differs from the one baked into the queue item (expired / better source), the item is swapped
+ * in place - added before the old one, then the old one removed - so the native queue never has a hole.
+ */
+const warmNextTrack = async (activeIndex: number): Promise<void> => {
+    const gen = getGeneration();
+    const queue = await TrackPlayer.getQueue();
+    const nextItem = queue[activeIndex + 1];
+    if (!nextItem) return;
+    const next = fromQueueItem(nextItem);
+    const stream = await preResolveStream(next);
+    if (!stream || stream.url === nextItem.url || gen !== getGeneration()) return;
+
+    await runQueueTask(async () => {
+        if (gen !== getGeneration()) return;
+        const [currentQueue, currentIndex] = await Promise.all([
+            TrackPlayer.getQueue(),
+            TrackPlayer.getActiveTrackIndex(),
+        ]);
+        if (currentIndex === undefined) return;
+        const slot = currentIndex + 1;
+        const existing = currentQueue[slot];
+        // Queue changed while resolving (skip, reorder, new play): leave it alone.
+        if (!existing || String(existing.id) !== next.id) return;
+        await TrackPlayer.add(queueItemFor(next, stream), slot);
+        await TrackPlayer.remove(slot + 1);
+    });
+    await syncStoreFromPlayer();
+};
+
+const attachNextTrackPrefetch = () => {
+    if (prefetchAttached) return;
+    prefetchAttached = true;
+
+    TrackPlayer.addEventListener(Event.PlaybackProgressUpdated, (event) => {
+        if (event.duration <= 0) return;
+        if (event.position / event.duration < PRELOAD_RATIO) {
+            prefetchedForIndex = -1;
+            return;
+        }
+        if (prefetchedForIndex === event.track) return;
+        prefetchedForIndex = event.track;
+        warmNextTrack(event.track).catch((error) => console.warn('[player] next-track pre-resolve failed:', error));
+    });
+};
 
 const attachPlaybackErrorRecovery = () => {
     if (errorRecoveryAttached) return;
@@ -124,6 +178,8 @@ const doSetup = async (): Promise<boolean> => {
 
     try {
         await TrackPlayer.updateOptions({
+            // Drives the 75% next-track pre-resolve (cheap: one event every 2 s).
+            progressUpdateEventInterval: 2,
             android: {
                 appKilledPlaybackBehavior: AppKilledPlaybackBehavior.StopPlaybackAndRemoveNotification,
             },
@@ -156,6 +212,7 @@ const doSetup = async (): Promise<boolean> => {
 
     attachPlaybackHandlers();
     attachPlaybackErrorRecovery();
+    attachNextTrackPrefetch();
     startPlaybackTracking();
     await applyRepeatMode(usePlayerStore.getState().repeatMode);
     return true;
@@ -256,6 +313,8 @@ const insertIntoQueue = async (track: UnifiedTrack, mode: 'next' | 'last'): Prom
         return;
     }
     try {
+        // Instant confirmation (swipe-to-queue feels immediate); failures below replace it with an error toast.
+        info(mode === 'next' ? 'Playing next' : 'Added to the end of the queue');
         const result = await resolveStreamDetailed(track);
         if (!result.stream) {
             notify(`Couldn't add \"${track.title}\": ${result.reasons.join('; ') || 'no playable source'}`);
@@ -272,7 +331,6 @@ const insertIntoQueue = async (track: UnifiedTrack, mode: 'next' | 'last'): Prom
             else await TrackPlayer.add(item, at);
         });
         await syncStoreFromPlayer();
-        info(mode === 'next' ? 'Playing next' : 'Added to the end of the queue');
     } catch (error) {
         notify(`Couldn't add \"${track.title}\": ${String((error as any)?.message ?? error)}`);
     }

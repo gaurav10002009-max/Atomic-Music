@@ -300,6 +300,18 @@ export const invalidateStream = async (track: UnifiedTrack): Promise<void> => {
     }
 };
 
+/**
+ * Silent warm-up used at 75% playback progress: resolves (and caches in memory + SQLite) the next track's
+ * stream so the transition never waits on the network. Never throws, never shows a toast.
+ */
+export const preResolveStream = async (track: UnifiedTrack): Promise<ResolvedStream | null> => {
+    try {
+        return (await resolveStreamDetailed(track)).stream;
+    } catch {
+        return null;
+    }
+};
+
 export const prefetchStreams = (tracks: UnifiedTrack[]): void => {
     void mapLimit(tracks, 2, (t) => resolveStream(t).catch(() => null));
 };

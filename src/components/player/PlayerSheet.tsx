@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Animated,
     BackHandler,
@@ -42,6 +42,7 @@ import { useTheme } from '../../hooks/useTheme';
 import { useExtraPrefsStore } from '../../store/extraPreferencesStore';
 import { usePlayerStore } from '../../store/playerStore';
 import { usePreferencesStore } from '../../store/preferencesStore';
+import { tapHaptic } from '../../utils/haptics';
 import { formatTime } from '../../utils/text';
 
 type Panel = 'art' | 'lyrics' | 'queue';
@@ -49,6 +50,9 @@ type Panel = 'art' | 'lyrics' | 'queue';
 const closePlayer = () => usePlayerStore.getState().setPlayerExpanded(false);
 
 const clamp = (val: number, min: number, max: number) => Math.max(min, Math.min(max, val));
+
+const springBack = (value: Animated.Value) =>
+    Animated.spring(value, { toValue: 0, stiffness: 260, damping: 26, mass: 1, useNativeDriver: true }).start();
 
 const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY }) => {
     const theme = useTheme();
@@ -97,15 +101,23 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
         };
     }, []);
 
-    const artScale = useRef(new Animated.Value(isPlaying ? 1 : 0.9)).current;
+    const artScale = useRef(new Animated.Value(isPlaying ? 1 : 0.88)).current;
     useEffect(() => {
         Animated.spring(artScale, {
-            toValue: isPlaying ? 1 : 0.9,
-            friction: 7,
-            tension: 65,
+            toValue: isPlaying ? 1 : 0.88,
+            stiffness: 210,
+            damping: 15,
+            mass: 0.9,
             useNativeDriver: true,
         }).start();
     }, [isPlaying, artScale]);
+
+    // Stable lyric-tap handler (the lyric rows are memoised): tap a line -> seek to its timestamp.
+    const seekToRef = useRef(seekTo);
+    seekToRef.current = seekTo;
+    const handleSeekToMs = useCallback((ms: number) => {
+        void seekToRef.current(ms / 1000);
+    }, []);
 
     const displayPosition = isSeeking ? dragPosition : position;
     const { syncedLines, plainLyrics, activeLineIndex, loading } = useSyncedLyrics(
@@ -129,17 +141,18 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
     const dragResponder = useMemo(
         () =>
             PanResponder.create({
-                onMoveShouldSetPanResponder: (_e, g) => g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx),
+                onStartShouldSetPanResponder: () => false,
+                onMoveShouldSetPanResponder: (_e, g) => g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx) * 1.2,
+                onPanResponderTerminationRequest: () => false,
                 onPanResponderMove: (_e, g) => {
-                    if (g.dy > 0) translateY.setValue(g.dy);
+                    // Slight resistance so the sheet feels attached to the finger, not teleporting.
+                    translateY.setValue(g.dy > 0 ? g.dy * 0.92 : 0);
                 },
                 onPanResponderRelease: (_e, g) => {
-                    if (g.dy > 120 || g.vy > 1) closePlayer();
-                    else Animated.spring(translateY, { toValue: 0, useNativeDriver: true }).start();
+                    if (g.dy > 110 || g.vy > 0.9) closePlayer();
+                    else springBack(translateY);
                 },
-                onPanResponderTerminate: () => {
-                    Animated.spring(translateY, { toValue: 0, useNativeDriver: true }).start();
-                },
+                onPanResponderTerminate: () => springBack(translateY),
             }),
         [translateY]
     );
@@ -188,6 +201,7 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
 
     const handleFavorite = async () => {
         if (!currentTrack) return;
+        tapHaptic();
         setFavorited(await toggleFavorite(currentTrack));
     };
 
@@ -259,7 +273,7 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
 
                 <View style={[styles.panel, lyricsMode && styles.panelLyrics]}>
                     {panel === 'art' && (
-                        <View style={styles.artWrap}>
+                        <View style={styles.artWrap} {...dragResponder.panHandlers}>
                             <Animated.View
                                 style={[
                                     styles.artShadow,
@@ -299,7 +313,7 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                             plainLyrics={plainLyrics}
                             activeLineIndex={activeLineIndex}
                             loading={loading}
-                            onSeekToMs={(ms) => seekTo(ms / 1000)}
+                            onSeekToMs={handleSeekToMs}
                         />
                     )}
                     {panel === 'queue' && (
@@ -312,13 +326,19 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                                     <View style={styles.queuePills}>
                                         <Pressable
                                             style={[styles.queuePill, { backgroundColor: isShuffled ? theme.accent : theme.surface }]}
-                                            onPress={shuffleUpNext}
+                                            onPress={() => {
+                                                tapHaptic();
+                                                void shuffleUpNext();
+                                            }}
                                         >
                                             <Shuffle size={18} color={isShuffled ? '#FFFFFF' : theme.textPrimary} />
                                         </Pressable>
                                         <Pressable
                                             style={[styles.queuePill, { backgroundColor: repeatMode !== 'off' ? theme.accent : theme.surface }]}
-                                            onPress={cycleRepeatMode}
+                                            onPress={() => {
+                                                tapHaptic();
+                                                void cycleRepeatMode();
+                                            }}
                                         >
                                             {repeatMode === 'track' ? (
                                                 <Repeat1 size={18} color="#FFFFFF" />
@@ -328,7 +348,10 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                                         </Pressable>
                                         <Pressable
                                             style={[styles.queuePill, { backgroundColor: autoplay ? theme.accent : theme.surface }]}
-                                            onPress={() => setAutoplay(!autoplay)}
+                                            onPress={() => {
+                                                tapHaptic();
+                                                setAutoplay(!autoplay); // same persisted flag as Settings > Autoplay
+                                            }}
                                         >
                                             <InfinityIcon size={20} color={autoplay ? '#FFFFFF' : theme.textPrimary} />
                                         </Pressable>
@@ -339,7 +362,10 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                             renderItem={({ item, index }) => (
                                 <Pressable
                                     style={[styles.queueRow, { borderBottomColor: theme.divider }]}
-                                    onPress={() => skipToQueueIndex(index)}
+                                    onPress={() => {
+                                        tapHaptic();
+                                        void skipToQueueIndex(index);
+                                    }}
                                 >
                                     {item.artworkUrl ? (
                                         <Image
@@ -367,7 +393,14 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                                             {item.artist}
                                         </Text>
                                     </View>
-                                    <Pressable onPress={() => openSheet(item)} hitSlop={8} style={styles.queueMore}>
+                                    <Pressable
+                                        onPress={() => {
+                                            tapHaptic();
+                                            openSheet(item);
+                                        }}
+                                        hitSlop={8}
+                                        style={styles.queueMore}
+                                    >
                                         <MoreHorizontal size={20} color={theme.textSecondary} />
                                     </Pressable>
                                 </Pressable>
@@ -469,7 +502,10 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                     </Pressable>
                     <Pressable
                         style={[styles.playButton, { backgroundColor: playBgColor }]}
-                        onPress={togglePlayPause}
+                        onPress={() => {
+                            tapHaptic();
+                            void togglePlayPause();
+                        }}
                     >
                         {isPlaying ? (
                             <Pause size={32} color={playIconColor} fill={playIconColor} />
@@ -501,7 +537,10 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                     </Pressable>
                     <Pressable
                         style={[styles.toolButton, panel === 'queue' && { backgroundColor: theme.accentSoft }]}
-                        onPress={() => toggle('queue')}
+                        onPress={() => {
+                            tapHaptic();
+                            toggle('queue');
+                        }}
                         hitSlop={6}
                         accessibilityLabel="Up next"
                     >
@@ -527,6 +566,12 @@ const PlayerSheet: React.FC = () => {
     const { height } = useWindowDimensions();
     const translateY = useRef(new Animated.Value(height)).current;
     const [mounted, setMounted] = useState(false);
+    // Apple Music-style depth: the sheet shrinks a touch as it is dragged away (native-driven, no JS per frame).
+    const depthScale = translateY.interpolate({
+        inputRange: [0, height * 0.6],
+        outputRange: [1, 0.94],
+        extrapolate: 'clamp',
+    });
 
     useEffect(() => {
         if (expanded) {
@@ -540,8 +585,8 @@ const PlayerSheet: React.FC = () => {
         } else {
             Animated.timing(translateY, {
                 toValue: height,
-                duration: 220,
-                easing: Easing.in(Easing.cubic),
+                duration: 230,
+                easing: Easing.out(Easing.cubic),
                 useNativeDriver: true,
             }).start(({ finished }) => {
                 if (finished) setMounted(false);
@@ -564,7 +609,7 @@ const PlayerSheet: React.FC = () => {
         <Animated.View
             style={[
                 StyleSheet.absoluteFill,
-                { transform: [{ translateY }], backgroundColor: theme.background },
+                { transform: [{ translateY }, { scale: depthScale }], backgroundColor: theme.background },
             ]}
         >
             <PlayerContent translateY={translateY} />

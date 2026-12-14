@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
     ActivityIndicator,
     FlatList,
@@ -21,11 +21,12 @@ import { getSavedAlbumTracks, isAlbumSaved, saveAlbum, unsaveAlbum } from '../db
 import { getPlaylistTracks } from '../db/queries/playlists';
 import { useTheme } from '../hooks/useTheme';
 import { UnifiedTrack } from '../providers/types';
-import { playTrack } from '../services/AudioPlayerService';
+import { playNext, playTrack } from '../services/AudioPlayerService';
 import { downloadTrackOffline } from '../services/DownloadService';
 import { FeedAlbum } from '../services/HomeFeedService';
 import { usePlayerStore } from '../store/playerStore';
 import { decodeEntities, resizeArtwork } from '../utils/text';
+import { tapHaptic } from '../utils/haptics';
 
 interface DetailParams {
     playlistId?: string;
@@ -81,6 +82,12 @@ const PlaylistDetailScreen = () => {
     const [downloadedIds, setDownloadedIds] = useState<Set<string>>(new Set());
     const [downloadingAll, setDownloadingAll] = useState(false);
     const { openSheet, sheet } = useTrackActionSheet();
+    /** Only rows of a user playlist (loaded from SQLite by id) can be removed from it. */
+    const userPlaylistId = params.playlistId;
+
+    // Stable row callbacks: rows are React.memo'd, so nothing here may change identity per render.
+    const tracksRef = useRef(tracks);
+    tracksRef.current = tracks;
 
     useEffect(() => {
         let active = true;
@@ -193,6 +200,42 @@ const PlaylistDetailScreen = () => {
         }
     };
 
+    const handlePressTrack = useCallback((track: UnifiedTrack) => {
+        void playTrack(track, tracksRef.current);
+    }, []);
+
+    const handleSwipeQueue = useCallback((track: UnifiedTrack) => {
+        tapHaptic();
+        void playNext(track); // shows the "Playing next" toast immediately
+    }, []);
+
+    const handleMorePress = useCallback(
+        (track: UnifiedTrack) =>
+            openSheet(track, {
+                onDownloaded: (t) => setDownloadedIds((prev) => new Set(prev).add(t.id)),
+                playlistId: userPlaylistId,
+                // Row disappears immediately; the sheet already deleted it from SQLite.
+                onRemovedFromPlaylist: (t) => setTracks((prev) => prev.filter((x) => x.id !== t.id)),
+            }),
+        [openSheet, userPlaylistId]
+    );
+
+    const renderTrack = useCallback(
+        ({ item }: { item: UnifiedTrack }) => (
+            <TrackRow
+                track={item}
+                isActive={currentId === item.id}
+                isDownloaded={Boolean(item.isOffline) || downloadedIds.has(item.id)}
+                onPress={handlePressTrack}
+                onMorePress={handleMorePress}
+                onSwipeRight={handleSwipeQueue}
+            />
+        ),
+        [currentId, downloadedIds, handlePressTrack, handleMorePress, handleSwipeQueue]
+    );
+
+    const keyExtractor = useCallback((item: UnifiedTrack) => item.id, []);
+
     const heroArt = params.album?.artworkUrl ?? tracks[0]?.artworkUrl;
 
     return (
@@ -237,7 +280,13 @@ const PlaylistDetailScreen = () => {
             ) : (
                 <FlatList
                     data={tracks}
-                    keyExtractor={(item, i) => `${item.id}-${i}`}
+                    keyExtractor={keyExtractor}
+                    renderItem={renderTrack}
+                    windowSize={5}
+                    maxToRenderPerBatch={10}
+                    initialNumToRender={12}
+                    updateCellsBatchingPeriod={50}
+                    removeClippedSubviews
                     contentContainerStyle={styles.listContent}
                     ListHeaderComponent={
                         <View style={styles.hero}>
@@ -288,19 +337,6 @@ const PlaylistDetailScreen = () => {
                             No songs found.
                         </Text>
                     }
-                    renderItem={({ item }) => (
-                        <TrackRow
-                            track={item}
-                            isActive={currentId === item.id}
-                            isDownloaded={item.isOffline || downloadedIds.has(item.id)}
-                            onPress={(track) => void playTrack(track, tracks)}
-                            onMorePress={(track) =>
-                                openSheet(track, {
-                                    onDownloaded: (t) => setDownloadedIds((prev) => new Set(prev).add(t.id)),
-                                })
-                            }
-                        />
-                    )}
                 />
             )}
             {sheet}
