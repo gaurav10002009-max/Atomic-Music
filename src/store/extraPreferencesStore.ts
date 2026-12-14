@@ -9,8 +9,9 @@ const STORAGE_KEY = 'atomic.extraPrefs.v1';
 
 let storage: any = null;
 try {
-    // Optional dependency: a missing package must never break the bundle.
-    storage = require('@react-native-async-storage/async-storage').default;
+    // Optional dependency: a missing package must never break the bundle or tsc.
+    const asyncStoragePkg = '@react-native-async-storage/async-storage';
+    storage = require(asyncStoragePkg).default;
 } catch {
     storage = null;
 }
