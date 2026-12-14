@@ -10,7 +10,7 @@ import {
     useWindowDimensions,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { ChevronRight, Music } from 'lucide-react-native';
+import { ChevronRight, LucideIcon, Music } from 'lucide-react-native';
 import { BORDER_RADIUS } from '../../config/theme';
 import { useTheme } from '../../hooks/useTheme';
 
@@ -203,7 +203,7 @@ export interface MoodCard {
     key: string;
     title: string;
     color: string;
-    icon: React.ComponentType<{ size?: number; color?: string }>;
+    icon: LucideIcon;
     onPress: () => void;
 }
 

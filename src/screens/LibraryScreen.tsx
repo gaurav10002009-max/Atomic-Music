@@ -19,6 +19,7 @@ import {
     Disc3,
     Download,
     ListMusic,
+    LucideIcon,
     Mic2,
     Music,
     Music2,
@@ -48,7 +49,7 @@ import { usePlayerStore } from '../store/playerStore';
 
 type LibraryTab = 'playlists' | 'artists' | 'albums' | 'songs' | 'downloaded';
 
-const CATEGORIES: { key: LibraryTab; label: string; icon: React.ComponentType<{ size?: number; color?: string }> }[] = [
+const CATEGORIES: { key: LibraryTab; label: string; icon: LucideIcon }[] = [
     { key: 'playlists', label: 'Playlists', icon: ListMusic },
     { key: 'artists', label: 'Artists', icon: Mic2 },
     { key: 'albums', label: 'Albums', icon: Disc3 },

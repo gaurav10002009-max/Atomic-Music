@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
-import { Coffee, Settings, Smile, Sparkles, Target, Zap } from 'lucide-react-native';
+import { Coffee, LucideIcon, Settings, Smile, Sparkles, Target, Zap } from 'lucide-react-native';
 import { EditorialShelf, MoodCard, MoodShelf, Shelf, ShelfCard, StationShelf } from '../components/home/Shelf';
 import { useTheme } from '../hooks/useTheme';
 import { providerRegistry } from '../providers/ProviderRegistry';
@@ -36,7 +36,7 @@ import { useExtraPrefsStore } from '../store/extraPreferencesStore';
 const MAX_TOP_PICKS = 8;
 const MAX_STATIONS = 8;
 
-const MOODS: { key: string; title: string; query: string; color: string; icon: MoodCard['icon'] }[] = [
+const MOODS: { key: string; title: string; query: string; color: string; icon: LucideIcon }[] = [
     { key: 'focus', title: 'Focus', query: 'Focus Instrumental Study Music', color: '#0A84FF', icon: Target },
     { key: 'chill', title: 'Chill', query: 'Chill Lofi Vibes', color: '#30D158', icon: Coffee },
     { key: 'feelgood', title: 'Feel Good', query: 'Feel Good Happy Hits', color: '#FF9F0A', icon: Smile },
