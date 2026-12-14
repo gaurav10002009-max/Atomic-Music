@@ -227,8 +227,7 @@ export const MoodShelf: React.FC<{ title: string; moods: MoodCard[]; busyKey?: s
                     <Pressable
                         onPress={item.onPress}
                         disabled={!!busyKey}
-                        style={[styles.moodCard, { backgroundColor: item.color }, busyKey && busyKey !== item.key && { opacity: 0.6 }]}
-                    >
+                       style={[styles.moodCard, { backgroundColor: item.color }, busyKey && busyKey !== item.key ? { opacity: 0.6 } : undefined]}
                         {busyKey === item.key ? <ActivityIndicator color="#FFFFFF" /> : <Icon size={26} color="#FFFFFF" />}
                         <Text style={styles.moodTitle} numberOfLines={1}>
                             {item.title}
