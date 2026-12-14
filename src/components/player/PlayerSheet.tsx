@@ -15,12 +15,11 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-    CheckCircle2,
     ChevronDown,
-    Download,
     FileText,
-    Heart,
+    Infinity as InfinityIcon,
     ListMusic,
+    MoreHorizontal,
     Moon,
     Music,
     Pause,
@@ -30,23 +29,22 @@ import {
     Shuffle,
     SkipBack,
     SkipForward,
+    Star,
 } from 'lucide-react-native';
 import LeftAlignedLyricsView from '../lyrics/LeftAlignedLyricsView';
 import SleepTimerModal from './SleepTimerModal';
-import { getStoredLocalPath } from '../../db/queries/tracks';
+import { useTrackActionSheet } from '../track/TrackActionSheet';
 import { isFavorite, toggleFavorite } from '../../db/queries/playlists';
 import { useAudioPlayer, usePlaybackProgress } from '../../hooks/useAudioPlayer';
 import { useSleepTimer } from '../../hooks/useSleepTimer';
 import { useSyncedLyrics } from '../../hooks/useSyncedLyrics';
 import { useTheme } from '../../hooks/useTheme';
-import { setPlaybackRate } from '../../services/AudioPlayerService';
-import { downloadTrackOffline } from '../../services/DownloadService';
+import { useExtraPrefsStore } from '../../store/extraPreferencesStore';
 import { usePlayerStore } from '../../store/playerStore';
+import { usePreferencesStore } from '../../store/preferencesStore';
 import { formatTime } from '../../utils/text';
 
 type Panel = 'art' | 'lyrics' | 'queue';
-
-const SPEEDS = [0.75, 1.0, 1.25, 1.5, 2.0];
 
 const closePlayer = () => usePlayerStore.getState().setPlayerExpanded(false);
 
@@ -76,9 +74,10 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
 
     const [panel, setPanel] = useState<Panel>('art');
     const [favorited, setFavorited] = useState(false);
-    const [saved, setSaved] = useState(false);
-    const [downloading, setDownloading] = useState(false);
-    const [speed, setSpeed] = useState(1.0);
+    const { openSheet, sheet } = useTrackActionSheet();
+    const autoplay = useExtraPrefsStore((st) => st.autoplay);
+    const setAutoplay = useExtraPrefsStore((st) => st.setAutoplay);
+    const audioQuality = usePreferencesStore((st) => st.audioQuality);
     const [timerVisible, setTimerVisible] = useState(false);
 
     // Local seek state so useProgress() never fights the user's finger while scrubbing
@@ -98,10 +97,10 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
         };
     }, []);
 
-    const artScale = useRef(new Animated.Value(isPlaying ? 1 : 0.88)).current;
+    const artScale = useRef(new Animated.Value(isPlaying ? 1 : 0.9)).current;
     useEffect(() => {
         Animated.spring(artScale, {
-            toValue: isPlaying ? 1 : 0.88,
+            toValue: isPlaying ? 1 : 0.9,
             friction: 7,
             tension: 65,
             useNativeDriver: true,
@@ -119,11 +118,9 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
         let active = true;
         if (!trackId) {
             setFavorited(false);
-            setSaved(false);
             return;
         }
         isFavorite(trackId).then((res) => active && setFavorited(res)).catch(() => undefined);
-        getStoredLocalPath(trackId).then((p) => active && setSaved(p !== null));
         return () => {
             active = false;
         };
@@ -194,31 +191,13 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
         setFavorited(await toggleFavorite(currentTrack));
     };
 
-    const handleSave = async () => {
-        if (!currentTrack || downloading || saved) return;
-        setDownloading(true);
-        try {
-            await downloadTrackOffline(currentTrack);
-            setSaved(true);
-        } catch (error) {
-            console.warn('Download failed:', error);
-        } finally {
-            setDownloading(false);
-        }
-    };
-
-    const handleSpeed = async () => {
-        const next = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length];
-        setSpeed(next);
-        await setPlaybackRate(next);
-    };
-
     const artSize = Math.min(width - 56, 360);
     const ratio = duration > 0 ? clamp(displayPosition / duration, 0, 1) : 0;
     const toggle = (p: Panel) => setPanel((prev) => (prev === p ? 'art' : p));
     const playIconColor = theme.isDark ? '#000000' : '#FFFFFF';
     const playBgColor = theme.textPrimary;
     const lyricsMode = panel === 'lyrics';
+    const bitrate = audioQuality === 'high' && currentTrack?.hasHighQuality !== false ? '320' : '160';
 
     return (
         <View style={[styles.root, { backgroundColor: theme.background }]}>
@@ -253,7 +232,7 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                                 </Text>
                             </View>
                             <Pressable onPress={handleFavorite} style={styles.lyricsHeart} hitSlop={10}>
-                                <Heart
+                                <Star
                                     size={26}
                                     color={favorited ? theme.accent : theme.textPrimary}
                                     fill={favorited ? theme.accent : 'transparent'}
@@ -329,7 +308,33 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                             keyExtractor={(item, i) => `${item.id}-${i}`}
                             showsVerticalScrollIndicator={false}
                             ListHeaderComponent={
-                                <Text style={[styles.queueHeader, { color: theme.textPrimary }]}>Playing Next</Text>
+                                <View>
+                                    <View style={styles.queuePills}>
+                                        <Pressable
+                                            style={[styles.queuePill, { backgroundColor: isShuffled ? theme.accent : theme.surface }]}
+                                            onPress={shuffleUpNext}
+                                        >
+                                            <Shuffle size={18} color={isShuffled ? '#FFFFFF' : theme.textPrimary} />
+                                        </Pressable>
+                                        <Pressable
+                                            style={[styles.queuePill, { backgroundColor: repeatMode !== 'off' ? theme.accent : theme.surface }]}
+                                            onPress={cycleRepeatMode}
+                                        >
+                                            {repeatMode === 'track' ? (
+                                                <Repeat1 size={18} color="#FFFFFF" />
+                                            ) : (
+                                                <Repeat size={18} color={repeatMode === 'queue' ? '#FFFFFF' : theme.textPrimary} />
+                                            )}
+                                        </Pressable>
+                                        <Pressable
+                                            style={[styles.queuePill, { backgroundColor: autoplay ? theme.accent : theme.surface }]}
+                                            onPress={() => setAutoplay(!autoplay)}
+                                        >
+                                            <InfinityIcon size={20} color={autoplay ? '#FFFFFF' : theme.textPrimary} />
+                                        </Pressable>
+                                    </View>
+                                    <Text style={[styles.queueHeader, { color: theme.textPrimary }]}>Playing Next</Text>
+                                </View>
                             }
                             renderItem={({ item, index }) => (
                                 <Pressable
@@ -362,6 +367,9 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                                             {item.artist}
                                         </Text>
                                     </View>
+                                    <Pressable onPress={() => openSheet(item)} hitSlop={8} style={styles.queueMore}>
+                                        <MoreHorizontal size={20} color={theme.textSecondary} />
+                                    </Pressable>
                                 </Pressable>
                             )}
                         />
@@ -383,11 +391,18 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                             style={[styles.heartButton, { backgroundColor: theme.surface }]}
                             hitSlop={8}
                         >
-                            <Heart
+                            <Star
                                 size={20}
                                 color={favorited ? theme.accent : theme.textPrimary}
                                 fill={favorited ? theme.accent : 'transparent'}
                             />
+                        </Pressable>
+                        <Pressable
+                            onPress={() => currentTrack && openSheet(currentTrack)}
+                            style={[styles.heartButton, { backgroundColor: theme.surface }]}
+                            hitSlop={8}
+                        >
+                            <MoreHorizontal size={20} color={theme.textPrimary} />
                         </Pressable>
                     </View>
                 )}
@@ -439,127 +454,63 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                         <Text style={[styles.time, { color: theme.textSecondary }]}>
                             {formatTime(displayPosition)}
                         </Text>
+                        <View style={[styles.bitrateBadge, { backgroundColor: theme.surface }]}>
+                            <Text style={[styles.bitrateText, { color: theme.textSecondary }]}>{bitrate} KBPS</Text>
+                        </View>
                         <Text style={[styles.time, { color: theme.textSecondary }]}>
                             -{formatTime(Math.max(0, duration - displayPosition))}
                         </Text>
                     </View>
                 </View>
 
-                {lyricsMode ? (
-                    <View style={styles.lyricsControls}>
-                        <Pressable style={styles.sideControl} onPress={skipToPrevious} hitSlop={8}>
-                            <SkipBack size={34} color={theme.textPrimary} fill={theme.textPrimary} />
-                        </Pressable>
-                        <Pressable
-                            style={[styles.playButton, { backgroundColor: playBgColor }]}
-                            onPress={togglePlayPause}
-                        >
-                            {isPlaying ? (
-                                <Pause size={32} color={playIconColor} fill={playIconColor} />
-                            ) : (
-                                <Play size={32} color={playIconColor} fill={playIconColor} />
-                            )}
-                        </Pressable>
-                        <Pressable style={styles.sideControl} onPress={skipToNext} hitSlop={8}>
-                            <SkipForward size={34} color={theme.textPrimary} fill={theme.textPrimary} />
-                        </Pressable>
-                    </View>
-                ) : (
-                    <View style={styles.controls}>
-                        <Pressable
-                            style={[
-                                styles.modeButton,
-                                isShuffled && { backgroundColor: theme.accentSoft },
-                            ]}
-                            onPress={shuffleUpNext}
-                            hitSlop={8}
-                        >
-                            <Shuffle size={20} color={isShuffled ? theme.accent : theme.textSecondary} />
-                        </Pressable>
-                        <Pressable style={styles.sideControl} onPress={skipToPrevious} hitSlop={8}>
-                            <SkipBack size={32} color={theme.textPrimary} fill={theme.textPrimary} />
-                        </Pressable>
-                        <Pressable
-                            style={[styles.playButton, { backgroundColor: playBgColor }]}
-                            onPress={togglePlayPause}
-                        >
-                            {isPlaying ? (
-                                <Pause size={32} color={playIconColor} fill={playIconColor} />
-                            ) : (
-                                <Play size={32} color={playIconColor} fill={playIconColor} />
-                            )}
-                        </Pressable>
-                        <Pressable style={styles.sideControl} onPress={skipToNext} hitSlop={8}>
-                            <SkipForward size={32} color={theme.textPrimary} fill={theme.textPrimary} />
-                        </Pressable>
-                        <Pressable
-                            style={[
-                                styles.modeButton,
-                                repeatMode !== 'off' && { backgroundColor: theme.accentSoft },
-                            ]}
-                            onPress={cycleRepeatMode}
-                            hitSlop={8}
-                        >
-                            {repeatMode === 'track' ? (
-                                <Repeat1 size={20} color={theme.accent} />
-                            ) : (
-                                <Repeat
-                                    size={20}
-                                    color={repeatMode === 'queue' ? theme.accent : theme.textSecondary}
-                                />
-                            )}
-                        </Pressable>
-                    </View>
-                )}
+                <View style={styles.lyricsControls}>
+                    <Pressable style={styles.sideControl} onPress={skipToPrevious} hitSlop={8}>
+                        <SkipBack size={34} color={theme.textPrimary} fill={theme.textPrimary} />
+                    </Pressable>
+                    <Pressable
+                        style={[styles.playButton, { backgroundColor: playBgColor }]}
+                        onPress={togglePlayPause}
+                    >
+                        {isPlaying ? (
+                            <Pause size={32} color={playIconColor} fill={playIconColor} />
+                        ) : (
+                            <Play size={32} color={playIconColor} fill={playIconColor} />
+                        )}
+                    </Pressable>
+                    <Pressable style={styles.sideControl} onPress={skipToNext} hitSlop={8}>
+                        <SkipForward size={34} color={theme.textPrimary} fill={theme.textPrimary} />
+                    </Pressable>
+                </View>
 
                 <View style={styles.toolbar}>
                     <Pressable
                         style={[styles.toolButton, panel === 'lyrics' && { backgroundColor: theme.accentSoft }]}
                         onPress={() => toggle('lyrics')}
                         hitSlop={6}
+                        accessibilityLabel="Lyrics"
                     >
-                        <FileText size={20} color={panel === 'lyrics' ? theme.accent : theme.textSecondary} />
-                    </Pressable>
-                    <Pressable
-                        style={[styles.toolButton, panel === 'queue' && { backgroundColor: theme.accentSoft }]}
-                        onPress={() => toggle('queue')}
-                        hitSlop={6}
-                    >
-                        <ListMusic size={20} color={panel === 'queue' ? theme.accent : theme.textSecondary} />
+                        <FileText size={22} color={panel === 'lyrics' ? theme.accent : theme.textSecondary} />
                     </Pressable>
                     <Pressable
                         style={[styles.toolButton, activeOption && { backgroundColor: theme.accentSoft }]}
                         onPress={() => setTimerVisible(true)}
                         hitSlop={6}
+                        accessibilityLabel="Sleep timer"
                     >
-                        <Moon size={20} color={activeOption ? theme.accent : theme.textSecondary} />
+                        <Moon size={22} color={activeOption ? theme.accent : theme.textSecondary} />
                     </Pressable>
                     <Pressable
-                        style={[styles.toolButton, speed !== 1 && { backgroundColor: theme.accentSoft }]}
-                        onPress={handleSpeed}
+                        style={[styles.toolButton, panel === 'queue' && { backgroundColor: theme.accentSoft }]}
+                        onPress={() => toggle('queue')}
                         hitSlop={6}
+                        accessibilityLabel="Up next"
                     >
-                        <Text style={[styles.speedText, { color: speed !== 1 ? theme.accent : theme.textSecondary }]}>
-                            {speed}x
-                        </Text>
-                    </Pressable>
-                    <Pressable
-                        style={[styles.toolButton, saved && { backgroundColor: theme.accentSoft }]}
-                        onPress={handleSave}
-                        hitSlop={6}
-                    >
-                        {saved ? (
-                            <CheckCircle2 size={20} color={theme.accent} />
-                        ) : (
-                            <Download
-                                size={20}
-                                color={downloading ? theme.textPrimary : theme.textSecondary}
-                            />
-                        )}
+                        <ListMusic size={22} color={panel === 'queue' ? theme.accent : theme.textSecondary} />
                     </Pressable>
                 </View>
             </View>
 
+            {sheet}
             <SleepTimerModal
                 visible={timerVisible}
                 activeOption={activeOption}
@@ -678,7 +629,7 @@ const styles = StyleSheet.create({
     queueArt: { width: 48, height: 48, borderRadius: 6 },
     queueTitle: { fontSize: 16, fontWeight: '600' },
     queueArtist: { fontSize: 14, marginTop: 1 },
-    metaRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 28, marginTop: 8, gap: 12 },
+    metaRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 28, marginTop: 8, gap: 10 },
     title: { fontSize: 23, fontWeight: '800', letterSpacing: -0.3 },
     artist: { fontSize: 17, marginTop: 2 },
     heartButton: {
@@ -693,7 +644,7 @@ const styles = StyleSheet.create({
     progressTrack: { borderRadius: 3, overflow: 'hidden' },
     progressFill: { height: '100%' },
     seekThumb: { position: 'absolute', top: '50%', transform: [{ translateY: -5 }] },
-    timeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 2 },
+    timeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 },
     time: { fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
     controls: {
         flexDirection: 'row',
@@ -725,13 +676,23 @@ const styles = StyleSheet.create({
         marginTop: 16,
     },
     toolButton: {
-        width: 46,
+        width: 56,
         height: 38,
         borderRadius: 10,
         alignItems: 'center',
         justifyContent: 'center',
     },
-    speedText: { fontSize: 13, fontWeight: '800' },
+    queuePills: { flexDirection: 'row', gap: 10, marginTop: 8, marginLeft: 4 },
+    queuePill: {
+        width: 56,
+        height: 38,
+        borderRadius: 19,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    queueMore: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
+    bitrateBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 5 },
+    bitrateText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.6 },
 });
 
 export default PlayerSheet;

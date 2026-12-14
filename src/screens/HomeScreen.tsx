@@ -1,19 +1,22 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ActivityIndicator,
+    Platform,
     Pressable,
     RefreshControl,
     ScrollView,
     StatusBar,
     StyleSheet,
     Text,
+    ToastAndroid,
     View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
-import { Settings } from 'lucide-react-native';
-import { EditorialShelf, Shelf, ShelfCard } from '../components/home/Shelf';
+import { Coffee, Settings, Smile, Sparkles, Target, Zap } from 'lucide-react-native';
+import { EditorialShelf, MoodCard, MoodShelf, Shelf, ShelfCard, StationShelf } from '../components/home/Shelf';
 import { useTheme } from '../hooks/useTheme';
+import { providerRegistry } from '../providers/ProviderRegistry';
 import { UnifiedTrack } from '../providers/types';
 import { playTrack } from '../services/AudioPlayerService';
 import {
@@ -28,8 +31,33 @@ import {
 } from '../services/HomeFeedService';
 import { getRecentlyPlayed } from '../services/SmartMixService';
 import { prefetchStreams } from '../services/StreamResolver';
+import { useExtraPrefsStore } from '../store/extraPreferencesStore';
 
 const MAX_TOP_PICKS = 8;
+const MAX_STATIONS = 8;
+
+const MOODS: { key: string; title: string; query: string; color: string; icon: MoodCard['icon'] }[] = [
+    { key: 'focus', title: 'Focus', query: 'Focus Instrumental Study Music', color: '#0A84FF', icon: Target },
+    { key: 'chill', title: 'Chill', query: 'Chill Lofi Vibes', color: '#30D158', icon: Coffee },
+    { key: 'feelgood', title: 'Feel Good', query: 'Feel Good Happy Hits', color: '#FF9F0A', icon: Smile },
+    { key: 'workout', title: 'Workout', query: 'Workout Gym Motivation Music', color: '#FF453A', icon: Zap },
+    { key: 'party', title: 'Party', query: 'Party Dance Hits', color: '#BF5AF2', icon: Sparkles },
+];
+
+const toast = (message: string) => {
+    if (Platform.OS === 'android') ToastAndroid.show(message, ToastAndroid.SHORT);
+};
+
+const shuffled = <T,>(list: T[]): T[] => {
+    const out = [...list];
+    for (let i = out.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+};
+
+const primaryArtist = (artist: string) => (artist.split(/,|&| feat\.? /i)[0] ?? artist).trim();
 
 const trackCards = (tracks: UnifiedTrack[], list: UnifiedTrack[]): ShelfCard[] =>
     tracks.map((t) => ({
@@ -51,6 +79,9 @@ const HomeScreen = () => {
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const [failed, setFailed] = useState(false);
+    const [busyMood, setBusyMood] = useState<string | null>(null);
+    const [busyStation, setBusyStation] = useState(false);
+    const useHistory = useExtraPrefsStore((st) => st.useListeningHistory);
     const mounted = useRef(true);
 
     const applyFeed = (feed: HomeFeedData) => {
@@ -75,6 +106,11 @@ const HomeScreen = () => {
 
     // Reshapes the Home screen from the listening history every time the tab gains focus.
     const loadPersonal = useCallback(async () => {
+        if (!useHistory) {
+            setRecent([]);
+            setPersonal(null);
+            return;
+        }
         const recents = await getRecentlyPlayed(15);
         if (!mounted.current) return;
         setRecent(recents);
@@ -88,7 +124,7 @@ const HomeScreen = () => {
         } catch (error) {
             console.warn('[home] personal feed failed:', error);
         }
-    }, []);
+    }, [useHistory]);
 
     useEffect(() => {
         mounted.current = true;
@@ -171,6 +207,86 @@ const HomeScreen = () => {
         onPress: () => openTracks(s.title, `${s.tracks.length} songs`, s.tracks),
     }));
 
+
+    const openMood = async (mood: (typeof MOODS)[number]) => {
+        if (busyMood) return;
+        setBusyMood(mood.key);
+        try {
+            const tracks = await providerRegistry.search(mood.query);
+            if (!mounted.current) return;
+            if (tracks.length === 0) {
+                toast(`No songs found for ${mood.title}`);
+                return;
+            }
+            prefetchStreams(tracks.slice(0, 2));
+            openTracks(mood.title, `${tracks.length} songs`, tracks);
+        } catch (error) {
+            console.warn('[home] mood failed:', error);
+            toast("Couldn't load that mood. Check your connection.");
+        } finally {
+            if (mounted.current) setBusyMood(null);
+        }
+    };
+
+    const moodCards: MoodCard[] = MOODS.map((m) => ({
+        key: m.key,
+        title: m.title,
+        color: m.color,
+        icon: m.icon,
+        onPress: () => void openMood(m),
+    }));
+
+    // Top artists from the listening history seed the stations.
+    const stationArtists = useMemo(() => {
+        if (!useHistory) return [];
+        const seen = new Set<string>();
+        const stats = new Map<string, { count: number; first: number; artworkUrl?: string }>();
+        let order = 0;
+        for (const t of [...(personal?.recent ?? []), ...recent]) {
+            if (seen.has(t.id)) continue;
+            seen.add(t.id);
+            const name = primaryArtist(t.artist);
+            if (!name) continue;
+            const entry = stats.get(name) ?? { count: 0, first: order++, artworkUrl: undefined };
+            entry.count += 1;
+            if (!entry.artworkUrl) entry.artworkUrl = t.artworkUrl;
+            stats.set(name, entry);
+        }
+        return Array.from(stats.entries())
+            .sort((a, b) => b[1].count - a[1].count || a[1].first - b[1].first)
+            .slice(0, MAX_STATIONS)
+            .map(([name, v]) => ({ name, artworkUrl: v.artworkUrl }));
+    }, [personal, recent, useHistory]);
+
+    const startStation = async (artist: string) => {
+        if (busyStation) return;
+        setBusyStation(true);
+        try {
+            const found = await providerRegistry.search(artist);
+            const lower = artist.toLowerCase();
+            const byArtist = found.filter((t) => t.artist.toLowerCase().includes(lower));
+            const pool = shuffled(byArtist.length >= 5 ? byArtist : found);
+            if (pool.length === 0) {
+                toast(`Couldn't start ${artist} Station`);
+                return;
+            }
+            await playTrack(pool[0], pool);
+        } catch (error) {
+            console.warn('[home] station failed:', error);
+            toast(`Couldn't start ${artist} Station`);
+        } finally {
+            if (mounted.current) setBusyStation(false);
+        }
+    };
+
+    const stationCards: ShelfCard[] = stationArtists.map((a) => ({
+        key: `station:${a.name}`,
+        title: a.name,
+        subtitle: 'Station',
+        artworkUrl: a.artworkUrl,
+        onPress: () => void startStation(a.name),
+    }));
+
     const empty = shelves.length === 0 && editorialPicks.length === 0 && !personal?.topPicks.length;
 
     return (
@@ -203,6 +319,8 @@ const HomeScreen = () => {
                     cards={trackCards(recent, recent)}
                     onPressTitle={recent.length ? () => openTracks('Recently Played', 'Your listening history', recent) : undefined}
                 />
+                <MoodShelf title="Find Your Mood" moods={moodCards} busyKey={busyMood} />
+                <StationShelf title="Stations for You" cards={stationCards} />
                 {(personal?.because ?? []).map((b) => (
                     <Shelf
                         key={b.id}
@@ -211,7 +329,7 @@ const HomeScreen = () => {
                         onPressTitle={() => openTracks(b.title, 'More like this', b.tracks)}
                     />
                 ))}
-                <Shelf title="Popular Albums" cards={albumCards} />
+                <Shelf title="Popular Albums" cards={albumCards} expandable />
                 <Shelf
                     title="Featured Playlists"
                     cards={playlistCards}

@@ -1,6 +1,7 @@
 import { Platform, ToastAndroid } from 'react-native';
 import TrackPlayer, { AppKilledPlaybackBehavior, Capability, Event } from 'react-native-track-player';
 import { UnifiedTrack } from '../providers/types';
+import { useExtraPrefsStore } from '../store/extraPreferencesStore';
 import { usePlayerStore } from '../store/playerStore';
 import { attachPlaybackHandlers, playbackService } from './playbackService';
 import { applyRepeatMode } from './playerControls';
@@ -124,7 +125,7 @@ const doSetup = async (): Promise<boolean> => {
     try {
         await TrackPlayer.updateOptions({
             android: {
-                appKilledPlaybackBehavior: AppKilledPlaybackBehavior.ContinuePlayback,
+                appKilledPlaybackBehavior: AppKilledPlaybackBehavior.StopPlaybackAndRemoveNotification,
             },
             capabilities: [
                 Capability.Play,
@@ -228,7 +229,10 @@ export const playTrack = async (track: UnifiedTrack, queueList?: UnifiedTrack[])
 
         const rest = tracksAfter(first, queueList);
         appendTracks(rest, gen)
-            .then(() => ensureUpNext(3))
+            .then(() => {
+                // Autoplay (Settings / queue pill): when off, playback ends after the supplied list.
+                if (useExtraPrefsStore.getState().autoplay) return ensureUpNext(3);
+            })
             .catch((error) => console.warn('[player] background queueing failed:', error));
     } catch (error) {
         console.error('[player] playTrack failed:', error);
@@ -236,3 +240,46 @@ export const playTrack = async (track: UnifiedTrack, queueList?: UnifiedTrack[])
         usePlayerStore.getState().setIsPlaying(false);
     }
 };
+
+const info = (message: string) => {
+    if (Platform.OS === 'android') ToastAndroid.show(message, ToastAndroid.SHORT);
+};
+
+const insertIntoQueue = async (track: UnifiedTrack, mode: 'next' | 'last'): Promise<void> => {
+    const ready = await setupPlayer();
+    if (!ready) {
+        notify('Audio player is unavailable');
+        return;
+    }
+    if (!usePlayerStore.getState().currentTrack) {
+        await playTrack(track);
+        return;
+    }
+    try {
+        const result = await resolveStreamDetailed(track);
+        if (!result.stream) {
+            notify(`Couldn't add \"${track.title}\": ${result.reasons.join('; ') || 'no playable source'}`);
+            return;
+        }
+        const item = queueItemFor(track, result.stream);
+        const gen = getGeneration();
+        await runQueueTask(async () => {
+            if (gen !== getGeneration()) return;
+            const queue = await TrackPlayer.getQueue();
+            const active = await TrackPlayer.getActiveTrackIndex();
+            const at = mode === 'next' ? (active ?? -1) + 1 : queue.length;
+            if (at >= queue.length) await TrackPlayer.add(item);
+            else await TrackPlayer.add(item, at);
+        });
+        await syncStoreFromPlayer();
+        info(mode === 'next' ? 'Playing next' : 'Added to the end of the queue');
+    } catch (error) {
+        notify(`Couldn't add \"${track.title}\": ${String((error as any)?.message ?? error)}`);
+    }
+};
+
+/** Inserts a track right after the one that is playing (or just plays it when nothing is). */
+export const playNext = (track: UnifiedTrack) => insertIntoQueue(track, 'next');
+
+/** Appends a track to the end of the queue. */
+export const playLast = (track: UnifiedTrack) => insertIntoQueue(track, 'last');

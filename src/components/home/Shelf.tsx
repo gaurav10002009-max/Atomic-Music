@@ -1,5 +1,14 @@
-import React from 'react';
-import { FlatList, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import {
+    ActivityIndicator,
+    FlatList,
+    Image,
+    Pressable,
+    StyleSheet,
+    Text,
+    View,
+    useWindowDimensions,
+} from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { ChevronRight, Music } from 'lucide-react-native';
 import { BORDER_RADIUS } from '../../config/theme';
@@ -20,15 +29,33 @@ const TALL_H = 320;
 const GAP = 14;
 const DEFAULT_GRADIENT: [string, string] = ['#FF375F', '#5E2BFF'];
 
-/** Apple Music style section title: bold text + chevron, tappable when `onPress` is given. */
-export const SectionHeader: React.FC<{ title: string; onPress?: () => void }> = ({ title, onPress }) => {
+/** Apple Music style section title: bold text + chevron. The chevron only shows when the header is tappable. */
+export const SectionHeader: React.FC<{ title: string; onPress?: () => void; expanded?: boolean }> = ({
+    title,
+    onPress,
+    expanded,
+}) => {
     const theme = useTheme();
     return (
-        <Pressable onPress={onPress} disabled={!onPress} style={styles.header} hitSlop={6}>
+        <Pressable
+            onPress={onPress}
+            disabled={!onPress}
+            style={({ pressed }) => [styles.header, pressed && { opacity: 0.55 }]}
+            hitSlop={6}
+            accessibilityRole={onPress ? 'button' : 'header'}
+            accessibilityLabel={title}
+        >
             <Text style={[styles.sectionTitle, { color: theme.textPrimary }]} numberOfLines={1}>
                 {title}
             </Text>
-            <ChevronRight size={22} color={theme.textSecondary} strokeWidth={2.6} />
+            {onPress ? (
+                <ChevronRight
+                    size={22}
+                    color={theme.textSecondary}
+                    strokeWidth={2.6}
+                    style={expanded ? { transform: [{ rotate: '90deg' }] } : undefined}
+                />
+            ) : null}
         </Pressable>
     );
 };
@@ -97,46 +124,135 @@ export const EditorialShelf: React.FC<{ title: string; cards: ShelfCard[]; onPre
     );
 };
 
-/** Square-artwork row: crisp rounded squares with title and subtitle underneath. */
-export const Shelf: React.FC<{ title: string; cards: ShelfCard[]; onPressTitle?: () => void }> = ({
-    title,
-    cards,
-    onPressTitle,
-}) => {
+const ShelfCardView: React.FC<{ item: ShelfCard; size: number; round?: boolean }> = ({ item, size, round }) => {
     const theme = useTheme();
+    const radius = round ? size / 2 : 12;
+    return (
+        <Pressable onPress={item.onPress} style={{ width: size }}>
+            {item.artworkUrl ? (
+                <Image
+                    source={{ uri: item.artworkUrl }}
+                    style={{ width: size, height: size, borderRadius: radius, backgroundColor: theme.surface }}
+                />
+            ) : (
+                <View
+                    style={[
+                        styles.placeholder,
+                        { width: size, height: size, borderRadius: radius, backgroundColor: theme.surface },
+                    ]}
+                >
+                    <Music size={34} color={theme.textSecondary} />
+                </View>
+            )}
+            <Text
+                style={[styles.cardTitle, { color: theme.textPrimary }, round && styles.centerText]}
+                numberOfLines={1}
+            >
+                {item.title}
+            </Text>
+            {item.subtitle ? (
+                <Text style={[styles.cardSub, { color: theme.textSecondary }, round && styles.centerText]} numberOfLines={1}>
+                    {item.subtitle}
+                </Text>
+            ) : null}
+        </Pressable>
+    );
+};
+
+/**
+ * Square-artwork row: crisp rounded squares with title and subtitle underneath.
+ * `expandable` turns the header into a "see all" toggle that opens the shelf as a 2-column grid.
+ */
+export const Shelf: React.FC<{
+    title: string;
+    cards: ShelfCard[];
+    onPressTitle?: () => void;
+    expandable?: boolean;
+}> = ({ title, cards, onPressTitle, expandable }) => {
+    const { width } = useWindowDimensions();
+    const [expanded, setExpanded] = useState(false);
     if (cards.length === 0) return null;
+
+    const headerPress = expandable ? () => setExpanded((v) => !v) : onPressTitle;
+    const gridSize = Math.floor((width - 40 - GAP) / 2);
 
     return (
         <View style={styles.section}>
-            <SectionHeader title={title} onPress={onPressTitle} />
+            <SectionHeader title={title} onPress={headerPress} expanded={expandable && expanded} />
+            {expandable && expanded ? (
+                <View style={styles.grid}>
+                    {cards.map((item) => (
+                        <ShelfCardView key={item.key} item={item} size={gridSize} />
+                    ))}
+                </View>
+            ) : (
+                <FlatList
+                    horizontal
+                    data={cards}
+                    keyExtractor={(item) => item.key}
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.row}
+                    renderItem={({ item }) => <ShelfCardView item={item} size={150} />}
+                />
+            )}
+        </View>
+    );
+};
+
+export interface MoodCard {
+    key: string;
+    title: string;
+    color: string;
+    icon: React.ComponentType<{ size?: number; color?: string }>;
+    onPress: () => void;
+}
+
+/** Find Your Mood: solid colour tiles with an icon (no gradients over artwork, no blur). */
+export const MoodShelf: React.FC<{ title: string; moods: MoodCard[]; busyKey?: string | null }> = ({
+    title,
+    moods,
+    busyKey,
+}) => (
+    <View style={styles.section}>
+        <SectionHeader title={title} />
+        <FlatList
+            horizontal
+            data={moods}
+            keyExtractor={(item) => item.key}
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.row}
+            renderItem={({ item }) => {
+                const Icon = item.icon;
+                return (
+                    <Pressable
+                        onPress={item.onPress}
+                        disabled={!!busyKey}
+                        style={[styles.moodCard, { backgroundColor: item.color }, busyKey && busyKey !== item.key && { opacity: 0.6 }]}
+                    >
+                        {busyKey === item.key ? <ActivityIndicator color="#FFFFFF" /> : <Icon size={26} color="#FFFFFF" />}
+                        <Text style={styles.moodTitle} numberOfLines={1}>
+                            {item.title}
+                        </Text>
+                    </Pressable>
+                );
+            }}
+        />
+    </View>
+);
+
+/** Stations for You: round artist artwork, seeded by the listener's top artists. */
+export const StationShelf: React.FC<{ title: string; cards: ShelfCard[] }> = ({ title, cards }) => {
+    if (cards.length === 0) return null;
+    return (
+        <View style={styles.section}>
+            <SectionHeader title={title} />
             <FlatList
                 horizontal
                 data={cards}
                 keyExtractor={(item) => item.key}
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.row}
-                renderItem={({ item }) => (
-                    <Pressable onPress={item.onPress} style={styles.card}>
-                        {item.artworkUrl ? (
-                            <Image
-                                source={{ uri: item.artworkUrl }}
-                                style={[styles.art, { backgroundColor: theme.surface }]}
-                            />
-                        ) : (
-                            <View style={[styles.art, styles.placeholder, { backgroundColor: theme.surface }]}>
-                                <Music size={34} color={theme.textSecondary} />
-                            </View>
-                        )}
-                        <Text style={[styles.cardTitle, { color: theme.textPrimary }]} numberOfLines={1}>
-                            {item.title}
-                        </Text>
-                        {item.subtitle ? (
-                            <Text style={[styles.cardSub, { color: theme.textSecondary }]} numberOfLines={1}>
-                                {item.subtitle}
-                            </Text>
-                        ) : null}
-                    </Pressable>
-                )}
+                renderItem={({ item }) => <ShelfCardView item={item} size={132} round />}
             />
         </View>
     );
@@ -223,4 +339,14 @@ const styles = StyleSheet.create({
     mixCard: { width: 168, borderRadius: BORDER_RADIUS.md, overflow: 'hidden' },
     mixArt: { width: 168, height: 168 },
     mixMeta: { padding: 10 },
+    grid: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 20, gap: GAP },
+    centerText: { textAlign: 'center' },
+    moodCard: {
+        width: 128,
+        height: 84,
+        borderRadius: 14,
+        padding: 12,
+        justifyContent: 'space-between',
+    },
+    moodTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '800', letterSpacing: -0.2 },
 });

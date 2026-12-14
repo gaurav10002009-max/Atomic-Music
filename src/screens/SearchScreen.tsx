@@ -13,12 +13,16 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
-import { ArrowUpLeft, Clock, Disc3, Mic, MicOff, Search as SearchIcon, X } from 'lucide-react-native';
+import { ArrowUpLeft, Clock, Disc3, ListMusic, Mic, MicOff, Play, Search as SearchIcon, X } from 'lucide-react-native';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
-import TrackListItem from '../components/track/TrackListItem';
+import TrackRow from '../components/track/TrackRow';
+import { useTrackActionSheet } from '../components/track/TrackActionSheet';
 import { SaavnAlbum, searchSaavnAlbums } from '../api/saavn';
 import { getYTSearchSuggestions } from '../api/ytmusic';
 import { BORDER_RADIUS, SPACING } from '../config/theme';
+import { getSavedAlbums, SavedAlbumRecord } from '../db/queries/albums';
+import { getFavorites, getPlaylists, PlaylistRecord } from '../db/queries/playlists';
+import { getOfflineTracks } from '../db/queries/tracks';
 import {
     addSearchHistory,
     clearSearchHistory,
@@ -32,6 +36,8 @@ import { playTrack } from '../services/AudioPlayerService';
 import { FeedAlbum } from '../services/HomeFeedService';
 import { prefetchStreams } from '../services/StreamResolver';
 import { usePlayerStore } from '../store/playerStore';
+
+type SearchScope = 'all' | 'library';
 
 const LANGUAGES = ['All', 'Hindi', 'English', 'Punjabi', 'Tamil', 'Telugu', 'Bengali', 'Marathi'];
 
@@ -63,16 +69,40 @@ const SearchScreen = () => {
     const [searched, setSearched] = useState(false);
     const [listening, setListening] = useState(false);
     const [voiceError, setVoiceError] = useState<string | null>(null);
+    const [scope, setScope] = useState<SearchScope>('all');
+    const [localFavorites, setLocalFavorites] = useState<UnifiedTrack[]>([]);
+    const [localDownloads, setLocalDownloads] = useState<UnifiedTrack[]>([]);
+    const [localPlaylists, setLocalPlaylists] = useState<PlaylistRecord[]>([]);
+    const [localAlbums, setLocalAlbums] = useState<SavedAlbumRecord[]>([]);
+    const { openSheet, sheet } = useTrackActionSheet();
     const requestId = useRef(0);
 
     const loadHistory = useCallback(async () => {
         setHistory(await getSearchHistory(12));
     }, []);
 
+    const loadLocal = useCallback(async () => {
+        try {
+            const [favs, downloads, pls, albs] = await Promise.all([
+                getFavorites(),
+                getOfflineTracks(),
+                getPlaylists(),
+                getSavedAlbums(),
+            ]);
+            setLocalFavorites(favs);
+            setLocalDownloads(downloads);
+            setLocalPlaylists(pls);
+            setLocalAlbums(albs);
+        } catch (error) {
+            console.warn('Failed to load library for search:', error);
+        }
+    }, []);
+
     useFocusEffect(
         useCallback(() => {
             void loadHistory();
-        }, [loadHistory])
+            void loadLocal();
+        }, [loadHistory, loadLocal])
     );
 
     useSpeechRecognitionEvent('start', () => {
@@ -124,7 +154,7 @@ const SearchScreen = () => {
 
     useEffect(() => {
         const trimmed = query.trim();
-        if (trimmed.length < 2) {
+        if (scope === 'library' || trimmed.length < 2) {
             requestId.current++;
             setResults([]);
             setAlbums([]);
@@ -164,7 +194,7 @@ const SearchScreen = () => {
             }
         }, 320);
         return () => clearTimeout(timer);
-    }, [query, selectedLang]);
+    }, [query, selectedLang, scope]);
 
     const filteredResults = useMemo(() => {
         if (selectedLang === 'All') return results;
@@ -174,6 +204,48 @@ const SearchScreen = () => {
         );
         return matching.length > 0 ? matching : results;
     }, [results, selectedLang]);
+
+    // Your Library scope: favorites, downloads, playlists and saved albums, matched locally.
+    const localResults = useMemo(() => {
+        const q = query.trim().toLowerCase();
+        if (!q) return { tracks: [] as UnifiedTrack[], playlists: [] as PlaylistRecord[], albums: [] as SavedAlbumRecord[] };
+        const seen = new Set<string>();
+        const tracks = [...localFavorites, ...localDownloads].filter((t) => {
+            if (seen.has(t.id)) return false;
+            seen.add(t.id);
+            return (
+                t.title.toLowerCase().includes(q) ||
+                t.artist.toLowerCase().includes(q) ||
+                (t.album ?? '').toLowerCase().includes(q)
+            );
+        });
+        const playlists = localPlaylists.filter(
+            (p) => p.title.toLowerCase().includes(q) || (p.description ?? '').toLowerCase().includes(q)
+        );
+        const albums = localAlbums.filter(
+            (a) => a.title.toLowerCase().includes(q) || a.artist.toLowerCase().includes(q)
+        );
+        return { tracks, playlists, albums };
+    }, [query, localFavorites, localDownloads, localPlaylists, localAlbums]);
+
+    // Top Result: an album when it is the clearest name match, otherwise the best song.
+    const topResult = useMemo<
+        { kind: 'track'; track: UnifiedTrack } | { kind: 'album'; album: SaavnAlbum } | null
+    >(() => {
+        const q = query.trim().toLowerCase();
+        const firstTrack = filteredResults[0];
+        const firstAlbum = albums[0];
+        if (firstAlbum) {
+            const albumTitle = firstAlbum.title.toLowerCase();
+            const trackMatches = !!firstTrack && firstTrack.title.toLowerCase().includes(q);
+            if (albumTitle === q || (albumTitle.includes(q) && !trackMatches)) {
+                return { kind: 'album', album: firstAlbum };
+            }
+        }
+        if (firstTrack) return { kind: 'track', track: firstTrack };
+        if (firstAlbum) return { kind: 'album', album: firstAlbum };
+        return null;
+    }, [query, filteredResults, albums]);
 
     const commitSearch = (text: string) => {
         const trimmed = text.trim();
@@ -210,7 +282,30 @@ const SearchScreen = () => {
         });
     };
 
-    const showEmptyState = query.trim().length < 2;
+    const trimmedQuery = query.trim();
+    const typing = query.length > 0;
+    const isLibraryScope = scope === 'library';
+    const showEmptyState = isLibraryScope ? trimmedQuery.length < 1 : trimmedQuery.length < 2;
+
+    const openLocalAlbum = (item: SavedAlbumRecord) => {
+        const album: FeedAlbum = {
+            id: item.id,
+            providerId: item.providerId,
+            providerAlbumId: item.providerAlbumId,
+            title: item.title,
+            artist: item.artist,
+            artworkUrl: item.artworkUrl,
+            year: item.year,
+        };
+        navigation.navigate('PlaylistDetail', { title: item.title, description: item.artist, album });
+    };
+
+    const openLocalPlaylist = (item: PlaylistRecord) =>
+        navigation.navigate('PlaylistDetail', {
+            playlistId: item.id,
+            title: item.title,
+            description: item.description,
+        });
 
     return (
         <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]} edges={['top']}>
@@ -248,6 +343,30 @@ const SearchScreen = () => {
                 </Pressable>
             </View>
 
+            {typing && (
+                <View style={[styles.segmented, { backgroundColor: theme.surface }]}>
+                    {(
+                        [
+                            { key: 'all', label: 'All Music' },
+                            { key: 'library', label: 'Your Library' },
+                        ] as { key: SearchScope; label: string }[]
+                    ).map((opt) => {
+                        const active = scope === opt.key;
+                        return (
+                            <Pressable
+                                key={opt.key}
+                                onPress={() => setScope(opt.key)}
+                                style={[styles.segment, active && { backgroundColor: theme.accent }]}
+                            >
+                                <Text style={[styles.segmentText, { color: active ? '#FFFFFF' : theme.textSecondary }]}>
+                                    {opt.label}
+                                </Text>
+                            </Pressable>
+                        );
+                    })}
+                </View>
+            )}
+
             {listening && (
                 <View style={[styles.voiceBanner, { backgroundColor: theme.accentSoft }]}>
                     <Mic size={16} color={theme.accent} />
@@ -260,6 +379,7 @@ const SearchScreen = () => {
                 <Text style={[styles.voiceError, { color: theme.error }]}>{voiceError}</Text>
             )}
 
+            {!(typing && isLibraryScope) && (
             <View style={styles.langRowWrap}>
                 <ScrollView
                     horizontal
@@ -290,6 +410,7 @@ const SearchScreen = () => {
                     })}
                 </ScrollView>
             </View>
+            )}
 
             {showEmptyState ? (
                 <ScrollView
@@ -343,6 +464,83 @@ const SearchScreen = () => {
                         ))}
                     </View>
                 </ScrollView>
+            ) : isLibraryScope ? (
+                <FlatList
+                    data={localResults.tracks}
+                    keyExtractor={(item) => item.id}
+                    keyboardShouldPersistTaps="handled"
+                    contentContainerStyle={styles.list}
+                    ListHeaderComponent={
+                        <>
+                            {localResults.playlists.length > 0 && (
+                                <View style={styles.albumSection}>
+                                    <Text style={[styles.subHeading, { color: theme.textPrimary }]}>Playlists</Text>
+                                    {localResults.playlists.map((pl) => (
+                                        <Pressable
+                                            key={pl.id}
+                                            style={[styles.libRow, { borderBottomColor: theme.divider }]}
+                                            onPress={() => openLocalPlaylist(pl)}
+                                        >
+                                            <View style={[styles.libArt, styles.albumPlaceholder, { backgroundColor: theme.surface }]}>
+                                                <ListMusic size={22} color={theme.accent} />
+                                            </View>
+                                            <Text style={[styles.libTitle, { color: theme.textPrimary }]} numberOfLines={1}>
+                                                {pl.title}
+                                            </Text>
+                                        </Pressable>
+                                    ))}
+                                </View>
+                            )}
+                            {localResults.albums.length > 0 && (
+                                <View style={styles.albumSection}>
+                                    <Text style={[styles.subHeading, { color: theme.textPrimary }]}>Albums</Text>
+                                    {localResults.albums.map((al) => (
+                                        <Pressable
+                                            key={al.id}
+                                            style={[styles.libRow, { borderBottomColor: theme.divider }]}
+                                            onPress={() => openLocalAlbum(al)}
+                                        >
+                                            {al.artworkUrl ? (
+                                                <Image source={{ uri: al.artworkUrl }} style={[styles.libArt, { backgroundColor: theme.surface }]} />
+                                            ) : (
+                                                <View style={[styles.libArt, styles.albumPlaceholder, { backgroundColor: theme.surface }]}>
+                                                    <Disc3 size={22} color={theme.textSecondary} />
+                                                </View>
+                                            )}
+                                            <View style={{ flex: 1 }}>
+                                                <Text style={[styles.libTitle, { color: theme.textPrimary }]} numberOfLines={1}>
+                                                    {al.title}
+                                                </Text>
+                                                <Text style={[styles.albumArtist, { color: theme.textSecondary }]} numberOfLines={1}>
+                                                    {al.artist}
+                                                </Text>
+                                            </View>
+                                        </Pressable>
+                                    ))}
+                                </View>
+                            )}
+                            {localResults.tracks.length > 0 && (
+                                <Text style={[styles.subHeading, { color: theme.textPrimary }]}>Songs</Text>
+                            )}
+                        </>
+                    }
+                    ListEmptyComponent={
+                        localResults.playlists.length === 0 && localResults.albums.length === 0 ? (
+                            <Text style={[styles.empty, { color: theme.textSecondary }]}>
+                                Nothing in your library matches "{trimmedQuery}".
+                            </Text>
+                        ) : null
+                    }
+                    renderItem={({ item }) => (
+                        <TrackRow
+                            track={item}
+                            isActive={currentId === item.id}
+                            isDownloaded={item.isOffline}
+                            onPress={(track) => void playTrack(track, localResults.tracks)}
+                            onMorePress={(track) => openSheet(track)}
+                        />
+                    )}
+                />
             ) : loading && filteredResults.length === 0 ? (
                 <ActivityIndicator style={styles.loader} color={theme.accent} />
             ) : (
@@ -371,6 +569,52 @@ const SearchScreen = () => {
                                             <ArrowUpLeft size={15} color={theme.textTertiary} />
                                         </Pressable>
                                     ))}
+                                </View>
+                            )}
+                            {topResult && (
+                                <View style={styles.albumSection}>
+                                    <Text style={[styles.subHeading, { color: theme.textPrimary }]}>Top Result</Text>
+                                    <Pressable
+                                        style={[styles.hero, { backgroundColor: theme.surface }]}
+                                        onPress={() => {
+                                            if (topResult.kind === 'album') {
+                                                openAlbum(topResult.album);
+                                            } else {
+                                                void addSearchHistory(query.trim()).then(loadHistory);
+                                                void playTrack(topResult.track);
+                                            }
+                                        }}
+                                    >
+                                        {(topResult.kind === 'album' ? topResult.album.image : topResult.track.artworkUrl) ? (
+                                            <Image
+                                                source={{
+                                                    uri: (topResult.kind === 'album'
+                                                        ? topResult.album.image
+                                                        : topResult.track.artworkUrl) as string,
+                                                }}
+                                                style={[styles.heroArt, { backgroundColor: theme.surfaceElevated }]}
+                                            />
+                                        ) : (
+                                            <View style={[styles.heroArt, styles.albumPlaceholder, { backgroundColor: theme.surfaceElevated }]}>
+                                                <Disc3 size={34} color={theme.textSecondary} />
+                                            </View>
+                                        )}
+                                        <View style={{ flex: 1 }}>
+                                            <Text style={[styles.heroTitle, { color: theme.textPrimary }]} numberOfLines={2}>
+                                                {topResult.kind === 'album' ? topResult.album.title : topResult.track.title}
+                                            </Text>
+                                            <Text style={[styles.heroSub, { color: theme.textSecondary }]} numberOfLines={1}>
+                                                {topResult.kind === 'album'
+                                                    ? `Album · ${topResult.album.artist}`
+                                                    : `Song · ${topResult.track.artist}`}
+                                            </Text>
+                                        </View>
+                                        {topResult.kind === 'track' && (
+                                            <View style={[styles.heroPlay, { backgroundColor: theme.accent }]}>
+                                                <Play size={18} color="#FFFFFF" fill="#FFFFFF" />
+                                            </View>
+                                        )}
+                                    </Pressable>
                                 </View>
                             )}
                             {albums.length > 0 && (
@@ -431,17 +675,20 @@ const SearchScreen = () => {
                         </Text>
                     }
                     renderItem={({ item }) => (
-                        <TrackListItem
+                        <TrackRow
                             track={item}
                             isActive={currentId === item.id}
+                            isDownloaded={item.isOffline}
                             onPress={(track) => {
                                 void addSearchHistory(query.trim()).then(loadHistory);
                                 void playTrack(track);
                             }}
+                            onMorePress={(track) => openSheet(track)}
                         />
                     )}
                 />
             )}
+            {sheet}
         </SafeAreaView>
     );
 };
@@ -474,6 +721,41 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
     },
+    segmented: {
+        flexDirection: 'row',
+        marginHorizontal: 20,
+        marginTop: 10,
+        padding: 3,
+        borderRadius: BORDER_RADIUS.md,
+    },
+    segment: {
+        flex: 1,
+        height: 34,
+        borderRadius: BORDER_RADIUS.md - 2,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    segmentText: { fontSize: 14, fontWeight: '700' },
+    hero: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 14,
+        padding: 14,
+        borderRadius: 16,
+    },
+    heroArt: { width: 92, height: 92, borderRadius: 12 },
+    heroTitle: { fontSize: 20, fontWeight: '800', letterSpacing: -0.3 },
+    heroSub: { fontSize: 14, marginTop: 4 },
+    heroPlay: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+    libRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+        paddingVertical: 8,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+    },
+    libArt: { width: 52, height: 52, borderRadius: 8 },
+    libTitle: { fontSize: 16, fontWeight: '600', flex: 1 },
     voiceBanner: {
         flexDirection: 'row',
         alignItems: 'center',

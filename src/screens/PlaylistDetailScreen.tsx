@@ -14,7 +14,8 @@ import { useNavigation, useRoute } from '@react-navigation/native';
 import { ArrowLeft, Bookmark, Check, Download, Music, Play, Shuffle } from 'lucide-react-native';
 import { getSaavnAlbumSongs, SaavnSong } from '../api/saavn';
 import { getYTAlbumTracks, YTTrack } from '../api/ytmusic';
-import TrackListItem from '../components/track/TrackListItem';
+import TrackRow from '../components/track/TrackRow';
+import { useTrackActionSheet } from '../components/track/TrackActionSheet';
 import { BORDER_RADIUS } from '../config/theme';
 import { getSavedAlbumTracks, isAlbumSaved, saveAlbum, unsaveAlbum } from '../db/queries/albums';
 import { getPlaylistTracks } from '../db/queries/playlists';
@@ -79,6 +80,7 @@ const PlaylistDetailScreen = () => {
     const [albumSaved, setAlbumSaved] = useState(false);
     const [downloadedIds, setDownloadedIds] = useState<Set<string>>(new Set());
     const [downloadingAll, setDownloadingAll] = useState(false);
+    const { openSheet, sheet } = useTrackActionSheet();
 
     useEffect(() => {
         let active = true;
@@ -287,16 +289,21 @@ const PlaylistDetailScreen = () => {
                         </Text>
                     }
                     renderItem={({ item }) => (
-                        <TrackListItem
+                        <TrackRow
                             track={item}
                             isActive={currentId === item.id}
                             isDownloaded={item.isOffline || downloadedIds.has(item.id)}
-                            onDownloadPress={handleDownloadTrack}
                             onPress={(track) => void playTrack(track, tracks)}
+                            onMorePress={(track) =>
+                                openSheet(track, {
+                                    onDownloaded: (t) => setDownloadedIds((prev) => new Set(prev).add(t.id)),
+                                })
+                            }
                         />
                     )}
                 />
             )}
+            {sheet}
         </SafeAreaView>
     );
 };
