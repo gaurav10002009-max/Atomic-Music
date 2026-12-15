@@ -9,7 +9,7 @@ import { tapHaptic } from '../../utils/haptics';
 const SWIPE_DISTANCE = 72;
 const SWIPE_VELOCITY = 0.55;
 
-/** Detached floating pill: solid theme.surface, soft elevation shadow, no blur. Swipe left/right = next/previous. */
+/** Floating pill: 56px tall, solid themed surface, 1px border, no blur. Swipe left = next, right = previous. */
 const MiniPlayer: React.FC = () => {
     const theme = useTheme();
     const { width } = useWindowDimensions();
@@ -82,10 +82,7 @@ const MiniPlayer: React.FC = () => {
             <Animated.View style={{ opacity, transform: [{ translateX }] }} {...responder.panHandlers}>
                 <Pressable
                     onPress={() => usePlayerStore.getState().setPlayerExpanded(true)}
-                    style={[
-                        styles.pill,
-                        { backgroundColor: theme.surface, borderColor: theme.divider },
-                    ]}
+                    style={[styles.pill, { backgroundColor: theme.surface, borderColor: theme.divider }]}
                 >
                     {currentTrack.artworkUrl ? (
                         <Image
@@ -98,14 +95,9 @@ const MiniPlayer: React.FC = () => {
                         </View>
                     )}
 
-                    <View style={styles.meta}>
-                        <Text style={[styles.title, { color: theme.textPrimary }]} numberOfLines={1}>
-                            {currentTrack.title}
-                        </Text>
-                        <Text style={[styles.artist, { color: theme.textSecondary }]} numberOfLines={1}>
-                            {currentTrack.artist}
-                        </Text>
-                    </View>
+                    <Text style={[styles.title, { color: theme.textPrimary }]} numberOfLines={1}>
+                        {currentTrack.title}
+                    </Text>
 
                     <View style={styles.controls}>
                         <Pressable
@@ -117,9 +109,9 @@ const MiniPlayer: React.FC = () => {
                             hitSlop={8}
                         >
                             {isPlaying ? (
-                                <Pause size={24} color={theme.textPrimary} fill={theme.textPrimary} />
+                                <Pause size={22} color={theme.textPrimary} fill={theme.textPrimary} />
                             ) : (
-                                <Play size={24} color={theme.textPrimary} fill={theme.textPrimary} />
+                                <Play size={22} color={theme.textPrimary} fill={theme.textPrimary} />
                             )}
                         </Pressable>
                         <Pressable
@@ -130,7 +122,7 @@ const MiniPlayer: React.FC = () => {
                             style={styles.controlBtn}
                             hitSlop={8}
                         >
-                            <SkipForward size={24} color={theme.textPrimary} fill={theme.textPrimary} />
+                            <SkipForward size={22} color={theme.textPrimary} fill={theme.textPrimary} />
                         </Pressable>
                     </View>
                 </Pressable>
@@ -145,27 +137,25 @@ const styles = StyleSheet.create({
         paddingBottom: 8,
     },
     pill: {
-        height: 64,
-        borderRadius: 32,
+        height: 56,
+        borderRadius: 16,
         flexDirection: 'row',
         alignItems: 'center',
-        paddingLeft: 9,
-        paddingRight: 8,
+        paddingLeft: 8,
+        paddingRight: 16,
         gap: 12,
-        borderWidth: StyleSheet.hairlineWidth,
-        elevation: 8,
+        borderWidth: 1,
+        elevation: 6,
         shadowColor: '#000000',
-        shadowOpacity: 0.28,
-        shadowRadius: 12,
-        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.2,
+        shadowRadius: 10,
+        shadowOffset: { width: 0, height: 3 },
     },
-    art: { width: 46, height: 46, borderRadius: 23 },
+    art: { width: 40, height: 40, borderRadius: 6 },
     placeholder: { alignItems: 'center', justifyContent: 'center' },
-    meta: { flex: 1 },
-    title: { fontSize: 15, fontWeight: '700' },
-    artist: { fontSize: 13, marginTop: 1 },
-    controls: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-    controlBtn: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
+    title: { flex: 1, fontSize: 15, fontWeight: '700' },
+    controls: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+    controlBtn: { width: 28, height: 40, alignItems: 'center', justifyContent: 'center' },
 });
 
 export default MiniPlayer;

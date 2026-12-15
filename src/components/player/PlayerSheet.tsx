@@ -15,8 +15,6 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-    ChevronDown,
-    FileText,
     Infinity as InfinityIcon,
     ListMusic,
     MoreHorizontal,
@@ -24,6 +22,7 @@ import {
     Music,
     Pause,
     Play,
+    Quote,
     Repeat,
     Repeat1,
     Shuffle,
@@ -47,6 +46,17 @@ import { formatTime } from '../../utils/text';
 
 type Panel = 'art' | 'lyrics' | 'queue';
 
+interface PlayerSheetProps {
+    /** Called when the artist name is tapped. Wire this to the ArtistScreen route once it exists. */
+    onArtistPress?: (artist: string) => void;
+}
+
+const APPLE_RED = '#FA243C';
+const GRABBER_COLOR = '#555558';
+const SCRUB_LOCK_MS = 300;
+const TRACK_REST = 4;
+const TRACK_ACTIVE = 9;
+
 const closePlayer = () => usePlayerStore.getState().setPlayerExpanded(false);
 
 const clamp = (val: number, min: number, max: number) => Math.max(min, Math.min(max, val));
@@ -54,7 +64,10 @@ const clamp = (val: number, min: number, max: number) => Math.max(min, Math.min(
 const springBack = (value: Animated.Value) =>
     Animated.spring(value, { toValue: 0, stiffness: 260, damping: 26, mass: 1, useNativeDriver: true }).start();
 
-const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY }) => {
+const PlayerContent: React.FC<{ translateY: Animated.Value; onArtistPress?: (artist: string) => void }> = ({
+    translateY,
+    onArtistPress,
+}) => {
     const theme = useTheme();
     const insets = useSafeAreaInsets();
     const { width } = useWindowDimensions();
@@ -84,27 +97,34 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
     const audioQuality = usePreferencesStore((st) => st.audioQuality);
     const [timerVisible, setTimerVisible] = useState(false);
 
-    // Local seek state so useProgress() never fights the user's finger while scrubbing
-    const [isSeeking, setIsSeeking] = useState(false);
+    // Scrub lock: while true, usePlaybackProgress() is ignored and the finger drives fill + timestamps.
+    const [scrubLock, setScrubLock] = useState(false);
     const [dragPosition, setDragPosition] = useState(0);
     const barWidthRef = useRef(1);
     const durationRef = useRef(0);
     const grantPositionRef = useRef(0);
     const dragPositionRef = useRef(0);
-    const seekClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const unlockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const lastRatioRef = useRef(0);
+
+    const trackHeight = useRef(new Animated.Value(TRACK_REST)).current;
+    const fillRatio = useRef(new Animated.Value(0)).current;
 
     durationRef.current = duration;
 
+    const seekToRef = useRef(seekTo);
+    seekToRef.current = seekTo;
+
     useEffect(() => {
         return () => {
-            if (seekClearTimerRef.current) clearTimeout(seekClearTimerRef.current);
+            if (unlockTimerRef.current) clearTimeout(unlockTimerRef.current);
         };
     }, []);
 
-    const artScale = useRef(new Animated.Value(isPlaying ? 1 : 0.88)).current;
+    const artScale = useRef(new Animated.Value(isPlaying ? 1 : 0.84)).current;
     useEffect(() => {
         Animated.spring(artScale, {
-            toValue: isPlaying ? 1 : 0.88,
+            toValue: isPlaying ? 1 : 0.84,
             stiffness: 210,
             damping: 15,
             mass: 0.9,
@@ -113,17 +133,33 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
     }, [isPlaying, artScale]);
 
     // Stable lyric-tap handler (the lyric rows are memoised): tap a line -> seek to its timestamp.
-    const seekToRef = useRef(seekTo);
-    seekToRef.current = seekTo;
     const handleSeekToMs = useCallback((ms: number) => {
         void seekToRef.current(ms / 1000);
     }, []);
 
-    const displayPosition = isSeeking ? dragPosition : position;
+    const displayPosition = scrubLock ? dragPosition : position;
     const { syncedLines, plainLyrics, activeLineIndex, loading } = useSyncedLyrics(
         panel === 'lyrics' ? currentTrack : null,
         displayPosition
     );
+
+    // Playback -> fill. Skipped entirely while the scrub lock is held so the bar never fights the finger.
+    useEffect(() => {
+        if (scrubLock) return;
+        const target = duration > 0 ? clamp(position / duration, 0, 1) : 0;
+        fillRatio.stopAnimation();
+        if (Math.abs(target - lastRatioRef.current) > 0.05) {
+            fillRatio.setValue(target);
+        } else {
+            Animated.timing(fillRatio, {
+                toValue: target,
+                duration: 250,
+                easing: Easing.linear,
+                useNativeDriver: false,
+            }).start();
+        }
+        lastRatioRef.current = target;
+    }, [position, duration, scrubLock, fillRatio]);
 
     const trackId = currentTrack?.id;
     useEffect(() => {
@@ -157,47 +193,67 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
         [translateY]
     );
 
-    const seekResponder = useMemo(
-        () =>
-            PanResponder.create({
-                onStartShouldSetPanResponder: () => durationRef.current > 0,
-                onMoveShouldSetPanResponder: () => durationRef.current > 0,
-                onPanResponderTerminationRequest: () => false,
-                onPanResponderGrant: (evt) => {
-                    if (seekClearTimerRef.current) {
-                        clearTimeout(seekClearTimerRef.current);
-                        seekClearTimerRef.current = null;
-                    }
-                    const d = durationRef.current;
-                    if (d <= 0) return;
-                    const ratio = clamp(evt.nativeEvent.locationX / barWidthRef.current, 0, 1);
-                    const target = ratio * d;
-                    grantPositionRef.current = target;
-                    dragPositionRef.current = target;
-                    setIsSeeking(true);
-                    setDragPosition(target);
-                },
-                onPanResponderMove: (_evt, g) => {
-                    const d = durationRef.current;
-                    if (d <= 0) return;
-                    const deltaSec = (g.dx / barWidthRef.current) * d;
-                    const target = clamp(grantPositionRef.current + deltaSec, 0, d);
-                    dragPositionRef.current = target;
-                    setDragPosition(target);
-                },
-                onPanResponderRelease: () => {
-                    const finalPos = dragPositionRef.current;
-                    void seekTo(finalPos);
-                    seekClearTimerRef.current = setTimeout(() => {
-                        setIsSeeking(false);
-                    }, 180);
-                },
-                onPanResponderTerminate: () => {
-                    setIsSeeking(false);
-                },
-            }),
-        [seekTo]
-    );
+    const seekResponder = useMemo(() => {
+        const growTrack = (to: number) =>
+            Animated.timing(trackHeight, {
+                toValue: to,
+                duration: 140,
+                easing: Easing.out(Easing.cubic),
+                useNativeDriver: false,
+            }).start();
+
+        const releaseLockLater = () => {
+            if (unlockTimerRef.current) clearTimeout(unlockTimerRef.current);
+            unlockTimerRef.current = setTimeout(() => {
+                unlockTimerRef.current = null;
+                setScrubLock(false);
+            }, SCRUB_LOCK_MS);
+        };
+
+        return PanResponder.create({
+            onStartShouldSetPanResponder: () => durationRef.current > 0,
+            onMoveShouldSetPanResponder: () => durationRef.current > 0,
+            onPanResponderTerminationRequest: () => false,
+            onPanResponderGrant: (evt) => {
+                if (unlockTimerRef.current) {
+                    clearTimeout(unlockTimerRef.current);
+                    unlockTimerRef.current = null;
+                }
+                const d = durationRef.current;
+                if (d <= 0) return;
+                const ratio = clamp(evt.nativeEvent.locationX / barWidthRef.current, 0, 1);
+                const target = ratio * d;
+                grantPositionRef.current = target;
+                dragPositionRef.current = target;
+                fillRatio.stopAnimation();
+                fillRatio.setValue(ratio);
+                lastRatioRef.current = ratio;
+                setScrubLock(true);
+                setDragPosition(target);
+                growTrack(TRACK_ACTIVE);
+            },
+            onPanResponderMove: (_evt, g) => {
+                const d = durationRef.current;
+                if (d <= 0) return;
+                const deltaSec = (g.dx / barWidthRef.current) * d;
+                const target = clamp(grantPositionRef.current + deltaSec, 0, d);
+                const ratio = target / d;
+                dragPositionRef.current = target;
+                lastRatioRef.current = ratio;
+                fillRatio.setValue(ratio);
+                setDragPosition(target);
+            },
+            onPanResponderRelease: () => {
+                void seekToRef.current(dragPositionRef.current);
+                growTrack(TRACK_REST);
+                releaseLockLater();
+            },
+            onPanResponderTerminate: () => {
+                growTrack(TRACK_REST);
+                releaseLockLater();
+            },
+        });
+    }, [trackHeight, fillRatio]);
 
     const handleFavorite = async () => {
         if (!currentTrack) return;
@@ -205,73 +261,66 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
         setFavorited(await toggleFavorite(currentTrack));
     };
 
-    const artSize = Math.min(width - 56, 360);
-    const ratio = duration > 0 ? clamp(displayPosition / duration, 0, 1) : 0;
+    const artSize = Math.min(width - 64, 340);
     const toggle = (p: Panel) => setPanel((prev) => (prev === p ? 'art' : p));
-    const playIconColor = theme.isDark ? '#000000' : '#FFFFFF';
-    const playBgColor = theme.textPrimary;
     const lyricsMode = panel === 'lyrics';
     const bitrate = audioQuality === 'high' && currentTrack?.hasHighQuality !== false ? '320' : '160';
+    const chipBg = theme.isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.06)';
+
+    const trackRadius = trackHeight.interpolate({
+        inputRange: [TRACK_REST, TRACK_ACTIVE],
+        outputRange: [TRACK_REST / 2, TRACK_ACTIVE / 2],
+        extrapolate: 'clamp',
+    });
+    const fillWidth = fillRatio.interpolate({
+        inputRange: [0, 1],
+        outputRange: ['0%', '100%'],
+        extrapolate: 'clamp',
+    });
 
     return (
         <View style={[styles.root, { backgroundColor: theme.background }]}>
             <StatusBar barStyle={theme.statusBarStyle} />
             <View style={{ flex: 1, paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, 16) }}>
-                {lyricsMode ? (
-                    <View>
-                        <View style={styles.lyricsGrabberRow} {...dragResponder.panHandlers}>
-                            <View style={[styles.grabber, { backgroundColor: theme.divider }]} />
-                        </View>
-                        <View style={styles.lyricsTopBar}>
-                            <Pressable onPress={() => toggle('lyrics')} hitSlop={6}>
-                                {currentTrack?.artworkUrl ? (
-                                    <Image
-                                        source={{ uri: currentTrack.artworkUrl }}
-                                        style={[styles.lyricsArt, { backgroundColor: theme.surface }]}
-                                    />
-                                ) : (
-                                    <View
-                                        style={[styles.lyricsArt, styles.artPlaceholder, { backgroundColor: theme.surface }]}
-                                    >
-                                        <Music size={20} color={theme.textSecondary} />
-                                    </View>
-                                )}
-                            </Pressable>
-                            <View style={{ flex: 1 }}>
-                                <Text style={[styles.lyricsTitle, { color: theme.textPrimary }]} numberOfLines={1}>
-                                    {currentTrack?.title ?? 'Not Playing'}
-                                </Text>
-                                <Text style={[styles.lyricsArtist, { color: theme.textSecondary }]} numberOfLines={1}>
-                                    {currentTrack?.artist ?? ''}
-                                </Text>
-                            </View>
-                            <Pressable onPress={handleFavorite} style={styles.lyricsHeart} hitSlop={10}>
-                                <Star
-                                    size={26}
-                                    color={favorited ? theme.accent : theme.textPrimary}
-                                    fill={favorited ? theme.accent : 'transparent'}
-                                />
-                            </Pressable>
-                        </View>
-                    </View>
-                ) : (
-                <View style={styles.header} {...dragResponder.panHandlers}>
-                    <Pressable onPress={closePlayer} style={styles.headerButton} hitSlop={8}>
-                        <ChevronDown size={28} color={theme.textPrimary} />
+                <View style={styles.grabberRow} {...dragResponder.panHandlers}>
+                    <Pressable onPress={closePlayer} hitSlop={{ top: 12, bottom: 12, left: 40, right: 40 }}>
+                        <View style={styles.grabber} />
                     </Pressable>
-                    <View style={styles.headerCenter}>
-                        <View style={[styles.grabber, { backgroundColor: theme.divider }]} />
-                        {currentTrack?.album ? (
-                            <Text style={[styles.albumHeader, { color: theme.textSecondary }]} numberOfLines={1}>
-                                {currentTrack.album}
-                            </Text>
-                        ) : null}
-                    </View>
-                    <View style={styles.headerButton} />
                 </View>
-                )}
 
-                <View style={[styles.panel, lyricsMode && styles.panelLyrics]}>
+                {lyricsMode ? (
+                    <View style={styles.lyricsTopBar}>
+                        <Pressable onPress={() => toggle('lyrics')} hitSlop={6}>
+                            {currentTrack?.artworkUrl ? (
+                                <Image
+                                    source={{ uri: currentTrack.artworkUrl }}
+                                    style={[styles.lyricsArt, { backgroundColor: theme.surface }]}
+                                />
+                            ) : (
+                                <View style={[styles.lyricsArt, styles.artPlaceholder, { backgroundColor: theme.surface }]}>
+                                    <Music size={20} color={theme.textSecondary} />
+                                </View>
+                            )}
+                        </Pressable>
+                        <View style={styles.flex}>
+                            <Text style={[styles.lyricsTitle, { color: theme.textPrimary }]} numberOfLines={1}>
+                                {currentTrack?.title ?? 'Not Playing'}
+                            </Text>
+                            <Text style={[styles.lyricsArtist, { color: theme.textSecondary }]} numberOfLines={1}>
+                                {currentTrack?.artist ?? ''}
+                            </Text>
+                        </View>
+                        <Pressable
+                            onPress={() => currentTrack && openSheet(currentTrack)}
+                            style={[styles.circleButton, { backgroundColor: chipBg }]}
+                            hitSlop={8}
+                        >
+                            <MoreHorizontal size={18} color={theme.textPrimary} />
+                        </Pressable>
+                    </View>
+                ) : null}
+
+                <View style={[styles.panel, lyricsMode ? styles.panelLyrics : undefined]}>
                     {panel === 'art' && (
                         <View style={styles.artWrap} {...dragResponder.panHandlers}>
                             <Animated.View
@@ -325,7 +374,10 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                                 <View>
                                     <View style={styles.queuePills}>
                                         <Pressable
-                                            style={[styles.queuePill, { backgroundColor: isShuffled ? theme.accent : theme.surface }]}
+                                            style={[
+                                                styles.queuePill,
+                                                { backgroundColor: isShuffled ? APPLE_RED : theme.surface },
+                                            ]}
                                             onPress={() => {
                                                 tapHaptic();
                                                 void shuffleUpNext();
@@ -334,7 +386,10 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                                             <Shuffle size={18} color={isShuffled ? '#FFFFFF' : theme.textPrimary} />
                                         </Pressable>
                                         <Pressable
-                                            style={[styles.queuePill, { backgroundColor: repeatMode !== 'off' ? theme.accent : theme.surface }]}
+                                            style={[
+                                                styles.queuePill,
+                                                { backgroundColor: repeatMode !== 'off' ? APPLE_RED : theme.surface },
+                                            ]}
                                             onPress={() => {
                                                 tapHaptic();
                                                 void cycleRepeatMode();
@@ -343,11 +398,17 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                                             {repeatMode === 'track' ? (
                                                 <Repeat1 size={18} color="#FFFFFF" />
                                             ) : (
-                                                <Repeat size={18} color={repeatMode === 'queue' ? '#FFFFFF' : theme.textPrimary} />
+                                                <Repeat
+                                                    size={18}
+                                                    color={repeatMode === 'queue' ? '#FFFFFF' : theme.textPrimary}
+                                                />
                                             )}
                                         </Pressable>
                                         <Pressable
-                                            style={[styles.queuePill, { backgroundColor: autoplay ? theme.accent : theme.surface }]}
+                                            style={[
+                                                styles.queuePill,
+                                                { backgroundColor: autoplay ? APPLE_RED : theme.surface },
+                                            ]}
                                             onPress={() => {
                                                 tapHaptic();
                                                 setAutoplay(!autoplay); // same persisted flag as Settings > Autoplay
@@ -373,17 +434,15 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                                             style={[styles.queueArt, { backgroundColor: theme.surface }]}
                                         />
                                     ) : (
-                                        <View
-                                            style={[styles.queueArt, styles.artPlaceholder, { backgroundColor: theme.surface }]}
-                                        >
+                                        <View style={[styles.queueArt, styles.artPlaceholder, { backgroundColor: theme.surface }]}>
                                             <Music size={18} color={theme.textSecondary} />
                                         </View>
                                     )}
-                                    <View style={{ flex: 1 }}>
+                                    <View style={styles.flex}>
                                         <Text
                                             style={[
                                                 styles.queueTitle,
-                                                { color: index === queueIndex ? theme.accent : theme.textPrimary },
+                                                { color: index === queueIndex ? APPLE_RED : theme.textPrimary },
                                             ]}
                                             numberOfLines={1}
                                         >
@@ -411,36 +470,47 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
 
                 {!lyricsMode && (
                     <View style={styles.metaRow}>
-                        <View style={{ flex: 1 }}>
+                        <View style={styles.flex}>
                             <Text style={[styles.title, { color: theme.textPrimary }]} numberOfLines={1}>
                                 {currentTrack?.title ?? 'Not Playing'}
                             </Text>
-                            <Text style={[styles.artist, { color: theme.textSecondary }]} numberOfLines={1}>
-                                {currentTrack?.artist ?? ''}
-                            </Text>
+                            <Pressable
+                                style={styles.artistPress}
+                                disabled={!currentTrack?.artist}
+                                onPress={() => {
+                                    if (currentTrack?.artist && onArtistPress) {
+                                        tapHaptic();
+                                        onArtistPress(currentTrack.artist);
+                                    }
+                                }}
+                            >
+                                <Text style={[styles.artist, { color: theme.textSecondary }]} numberOfLines={1}>
+                                    {currentTrack?.artist ?? ''}
+                                </Text>
+                            </Pressable>
                         </View>
                         <Pressable
                             onPress={handleFavorite}
-                            style={[styles.heartButton, { backgroundColor: theme.surface }]}
+                            style={[styles.circleButton, { backgroundColor: chipBg }]}
                             hitSlop={8}
                         >
                             <Star
-                                size={20}
-                                color={favorited ? theme.accent : theme.textPrimary}
-                                fill={favorited ? theme.accent : 'transparent'}
+                                size={18}
+                                color={favorited ? APPLE_RED : theme.textPrimary}
+                                fill={favorited ? APPLE_RED : 'transparent'}
                             />
                         </Pressable>
                         <Pressable
                             onPress={() => currentTrack && openSheet(currentTrack)}
-                            style={[styles.heartButton, { backgroundColor: theme.surface }]}
+                            style={[styles.circleButton, { backgroundColor: chipBg }]}
                             hitSlop={8}
                         >
-                            <MoreHorizontal size={20} color={theme.textPrimary} />
+                            <MoreHorizontal size={18} color={theme.textPrimary} />
                         </Pressable>
                     </View>
                 )}
 
-                <View style={[styles.progressWrap, lyricsMode && styles.progressWrapLyrics]}>
+                <View style={styles.progressWrap}>
                     <View
                         style={styles.progressHit}
                         onLayout={(e) => {
@@ -448,45 +518,24 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                         }}
                         {...seekResponder.panHandlers}
                     >
-                        <View
+                        <Animated.View
+                            pointerEvents="none"
                             style={[
                                 styles.progressTrack,
                                 {
-                                    height: isSeeking ? 6 : 4,
+                                    height: trackHeight,
+                                    borderRadius: trackRadius,
                                     backgroundColor: theme.surfaceElevated,
                                 },
                             ]}
-                            pointerEvents="none"
                         >
-                            <View
-                                style={[
-                                    styles.progressFill,
-                                    {
-                                        width: `${ratio * 100}%`,
-                                        backgroundColor: isSeeking ? theme.accent : theme.textPrimary,
-                                    },
-                                ]}
+                            <Animated.View
+                                style={[styles.progressFill, { width: fillWidth, backgroundColor: theme.textPrimary }]}
                             />
-                        </View>
-                        <View
-                            pointerEvents="none"
-                            style={[
-                                styles.seekThumb,
-                                {
-                                    left: `${ratio * 100}%`,
-                                    width: isSeeking ? 14 : 10,
-                                    height: isSeeking ? 14 : 10,
-                                    borderRadius: isSeeking ? 7 : 5,
-                                    marginLeft: isSeeking ? -7 : -5,
-                                    backgroundColor: isSeeking ? theme.accent : theme.textPrimary,
-                                },
-                            ]}
-                        />
+                        </Animated.View>
                     </View>
                     <View style={styles.timeRow}>
-                        <Text style={[styles.time, { color: theme.textSecondary }]}>
-                            {formatTime(displayPosition)}
-                        </Text>
+                        <Text style={[styles.time, { color: theme.textSecondary }]}>{formatTime(displayPosition)}</Text>
                         <View style={[styles.bitrateBadge, { backgroundColor: theme.surface }]}>
                             <Text style={[styles.bitrateText, { color: theme.textSecondary }]}>{bitrate} KBPS</Text>
                         </View>
@@ -496,21 +545,22 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                     </View>
                 </View>
 
-                <View style={styles.lyricsControls}>
+                <View style={styles.controls}>
                     <Pressable style={styles.sideControl} onPress={skipToPrevious} hitSlop={8}>
                         <SkipBack size={34} color={theme.textPrimary} fill={theme.textPrimary} />
                     </Pressable>
                     <Pressable
-                        style={[styles.playButton, { backgroundColor: playBgColor }]}
+                        style={styles.playControl}
                         onPress={() => {
                             tapHaptic();
                             void togglePlayPause();
                         }}
+                        hitSlop={8}
                     >
                         {isPlaying ? (
-                            <Pause size={32} color={playIconColor} fill={playIconColor} />
+                            <Pause size={46} color={theme.textPrimary} fill={theme.textPrimary} />
                         ) : (
-                            <Play size={32} color={playIconColor} fill={playIconColor} />
+                            <Play size={46} color={theme.textPrimary} fill={theme.textPrimary} />
                         )}
                     </Pressable>
                     <Pressable style={styles.sideControl} onPress={skipToNext} hitSlop={8}>
@@ -520,23 +570,26 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
 
                 <View style={styles.toolbar}>
                     <Pressable
-                        style={[styles.toolButton, panel === 'lyrics' && { backgroundColor: theme.accentSoft }]}
+                        style={[
+                            styles.toolButton,
+                            { backgroundColor: panel === 'lyrics' ? APPLE_RED : 'transparent' },
+                        ]}
                         onPress={() => toggle('lyrics')}
                         hitSlop={6}
                         accessibilityLabel="Lyrics"
                     >
-                        <FileText size={22} color={panel === 'lyrics' ? theme.accent : theme.textSecondary} />
+                        <Quote size={22} color={panel === 'lyrics' ? '#FFFFFF' : theme.textSecondary} />
                     </Pressable>
                     <Pressable
-                        style={[styles.toolButton, activeOption && { backgroundColor: theme.accentSoft }]}
+                        style={[styles.toolButton, { backgroundColor: activeOption ? APPLE_RED : 'transparent' }]}
                         onPress={() => setTimerVisible(true)}
                         hitSlop={6}
                         accessibilityLabel="Sleep timer"
                     >
-                        <Moon size={22} color={activeOption ? theme.accent : theme.textSecondary} />
+                        <Moon size={22} color={activeOption ? '#FFFFFF' : theme.textSecondary} />
                     </Pressable>
                     <Pressable
-                        style={[styles.toolButton, panel === 'queue' && { backgroundColor: theme.accentSoft }]}
+                        style={[styles.toolButton, { backgroundColor: panel === 'queue' ? APPLE_RED : 'transparent' }]}
                         onPress={() => {
                             tapHaptic();
                             toggle('queue');
@@ -544,7 +597,7 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
                         hitSlop={6}
                         accessibilityLabel="Up next"
                     >
-                        <ListMusic size={22} color={panel === 'queue' ? theme.accent : theme.textSecondary} />
+                        <ListMusic size={22} color={panel === 'queue' ? '#FFFFFF' : theme.textSecondary} />
                     </Pressable>
                 </View>
             </View>
@@ -560,7 +613,7 @@ const PlayerContent: React.FC<{ translateY: Animated.Value }> = ({ translateY })
     );
 };
 
-const PlayerSheet: React.FC = () => {
+const PlayerSheet: React.FC<PlayerSheetProps> = ({ onArtistPress }) => {
     const theme = useTheme();
     const expanded = usePlayerStore((s) => s.playerExpanded);
     const { height } = useWindowDimensions();
@@ -612,15 +665,16 @@ const PlayerSheet: React.FC = () => {
                 { transform: [{ translateY }, { scale: depthScale }], backgroundColor: theme.background },
             ]}
         >
-            <PlayerContent translateY={translateY} />
+            <PlayerContent translateY={translateY} onArtistPress={onArtistPress} />
         </Animated.View>
     );
 };
 
 const styles = StyleSheet.create({
     root: { flex: 1 },
-    panelLyrics: { marginHorizontal: 0, paddingHorizontal: 24 },
-    lyricsGrabberRow: { height: 28, alignItems: 'center', justifyContent: 'center' },
+    flex: { flex: 1 },
+    grabberRow: { height: 28, alignItems: 'center', justifyContent: 'center' },
+    grabber: { width: 36, height: 5, borderRadius: 3, backgroundColor: GRABBER_COLOR },
     lyricsTopBar: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -628,105 +682,34 @@ const styles = StyleSheet.create({
         paddingHorizontal: 24,
         paddingBottom: 8,
     },
-    lyricsArt: { width: 48, height: 48, borderRadius: 8 },
-    lyricsTitle: { fontSize: 17, fontWeight: '800' },
+    lyricsArt: { width: 48, height: 48, borderRadius: 6 },
+    lyricsTitle: { fontSize: 16, fontWeight: '700' },
     lyricsArtist: { fontSize: 14, marginTop: 1 },
-    lyricsHeart: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
-    progressWrapLyrics: { marginTop: 6 },
-    lyricsControls: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 36,
-        marginTop: 8,
-    },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 12,
-        height: 54,
-    },
-    headerButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-    headerCenter: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 5 },
-    grabber: { width: 38, height: 5, borderRadius: 3 },
-    albumHeader: { fontSize: 12, fontWeight: '600' },
-    panel: { flex: 1, marginHorizontal: 12 },
+    panel: { flex: 1, marginHorizontal: 20 },
+    panelLyrics: { marginHorizontal: 0 },
     artWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
     artShadow: {
-        borderRadius: 16,
+        borderRadius: 12,
         elevation: 14,
         shadowColor: '#000',
         shadowOpacity: 0.28,
         shadowRadius: 18,
         shadowOffset: { width: 0, height: 10 },
     },
-    art: { borderRadius: 16 },
+    art: { borderRadius: 12 },
     artPlaceholder: { alignItems: 'center', justifyContent: 'center' },
     queueHeader: { fontSize: 22, fontWeight: '800', marginVertical: 12, marginLeft: 4 },
     queueRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        paddingVertical: 10,
+        paddingVertical: 6,
         gap: 12,
         borderBottomWidth: StyleSheet.hairlineWidth,
     },
     queueArt: { width: 48, height: 48, borderRadius: 6 },
-    queueTitle: { fontSize: 16, fontWeight: '600' },
+    queueTitle: { fontSize: 16, fontWeight: '500' },
     queueArtist: { fontSize: 14, marginTop: 1 },
-    metaRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 28, marginTop: 8, gap: 10 },
-    title: { fontSize: 23, fontWeight: '800', letterSpacing: -0.3 },
-    artist: { fontSize: 17, marginTop: 2 },
-    heartButton: {
-        width: 38,
-        height: 38,
-        borderRadius: 19,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    progressWrap: { paddingHorizontal: 28, marginTop: 14 },
-    progressHit: { height: 28, justifyContent: 'center' },
-    progressTrack: { borderRadius: 3, overflow: 'hidden' },
-    progressFill: { height: '100%' },
-    seekThumb: { position: 'absolute', top: '50%', transform: [{ translateY: -5 }] },
-    timeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 },
-    time: { fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
-    controls: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 24,
-        marginTop: 12,
-    },
-    modeButton: {
-        width: 42,
-        height: 36,
-        borderRadius: 10,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    sideControl: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center' },
-    playButton: {
-        width: 72,
-        height: 72,
-        borderRadius: 36,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    toolbar: {
-        flexDirection: 'row',
-        justifyContent: 'space-around',
-        alignItems: 'center',
-        paddingHorizontal: 20,
-        marginTop: 16,
-    },
-    toolButton: {
-        width: 56,
-        height: 38,
-        borderRadius: 10,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
+    queueMore: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
     queuePills: { flexDirection: 'row', gap: 10, marginTop: 8, marginLeft: 4 },
     queuePill: {
         width: 56,
@@ -735,9 +718,54 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
     },
-    queueMore: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
-    bitrateBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 5 },
-    bitrateText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.6 },
+    metaRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 32,
+        marginTop: 28,
+        gap: 10,
+    },
+    title: { fontSize: 20, fontWeight: '700' },
+    artistPress: { alignSelf: 'flex-start', marginTop: 2 },
+    artist: { fontSize: 18, fontWeight: '400' },
+    circleButton: {
+        width: 32,
+        height: 32,
+        borderRadius: 16,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    progressWrap: { paddingHorizontal: 32, marginTop: 18 },
+    progressHit: { height: 28, justifyContent: 'center' },
+    progressTrack: { overflow: 'hidden' },
+    progressFill: { height: '100%' },
+    timeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 },
+    time: { fontSize: 11, fontWeight: '600', fontVariant: ['tabular-nums'] },
+    bitrateBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 },
+    bitrateText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.6, textTransform: 'uppercase' },
+    controls: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 48,
+        marginTop: 14,
+    },
+    sideControl: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center' },
+    playControl: { width: 64, height: 64, alignItems: 'center', justifyContent: 'center' },
+    toolbar: {
+        flexDirection: 'row',
+        justifyContent: 'space-around',
+        alignItems: 'center',
+        paddingHorizontal: 32,
+        marginTop: 12,
+    },
+    toolButton: {
+        width: 56,
+        height: 38,
+        borderRadius: 19,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
 });
 
 export default PlayerSheet;

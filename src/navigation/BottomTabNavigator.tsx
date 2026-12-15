@@ -11,6 +11,9 @@ import SearchScreen from '../screens/SearchScreen';
 
 const Tab = createBottomTabNavigator();
 
+const APPLE_RED = '#FA243C';
+const INACTIVE = '#8E8E93';
+
 /** Floating mini-player pill + detached floating tab pill. Solid theme surfaces, no blur. */
 const CustomTabBar: React.FC<BottomTabBarProps> = ({ state, descriptors, navigation }) => {
     const theme = useTheme();
@@ -29,7 +32,7 @@ const CustomTabBar: React.FC<BottomTabBarProps> = ({ state, descriptors, navigat
                     {state.routes.map((route, index) => {
                         const { options } = descriptors[route.key];
                         const focused = state.index === index;
-                        const color = focused ? theme.accent : theme.textSecondary;
+                        const color = focused ? APPLE_RED : INACTIVE;
                         const label =
                             typeof options.tabBarLabel === 'string' ? options.tabBarLabel : options.title ?? route.name;
 
@@ -53,7 +56,7 @@ const CustomTabBar: React.FC<BottomTabBarProps> = ({ state, descriptors, navigat
                                 onPress={onPress}
                                 style={styles.item}
                             >
-                                {options.tabBarIcon?.({ focused, color, size: 24 })}
+                                {options.tabBarIcon?.({ focused, color, size: 22 })}
                                 <Text style={[styles.label, { color }]}>{label}</Text>
                             </Pressable>
                         );
@@ -65,15 +68,13 @@ const CustomTabBar: React.FC<BottomTabBarProps> = ({ state, descriptors, navigat
 };
 
 const BottomTabNavigator = () => {
-    const theme = useTheme();
-
     return (
         <Tab.Navigator
             tabBar={(props) => <CustomTabBar {...props} />}
             screenOptions={{
                 headerShown: false,
-                tabBarActiveTintColor: theme.accent,
-                tabBarInactiveTintColor: theme.textSecondary,
+                tabBarActiveTintColor: APPLE_RED,
+                tabBarInactiveTintColor: INACTIVE,
             }}
         >
             <Tab.Screen
@@ -97,23 +98,23 @@ const BottomTabNavigator = () => {
 
 const styles = StyleSheet.create({
     wrap: { width: '100%' },
-    pillWrap: { paddingHorizontal: 20 },
+    pillWrap: { paddingHorizontal: 16 },
     pill: {
-        height: 64,
-        borderRadius: 32,
+        height: 58,
+        borderRadius: 29,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-around',
         paddingHorizontal: 8,
-        borderWidth: StyleSheet.hairlineWidth,
-        elevation: 10,
+        borderWidth: 1,
+        elevation: 8,
         shadowColor: '#000000',
-        shadowOpacity: 0.3,
-        shadowRadius: 14,
-        shadowOffset: { width: 0, height: 5 },
+        shadowOpacity: 0.25,
+        shadowRadius: 12,
+        shadowOffset: { width: 0, height: 4 },
     },
-    item: { flex: 1, height: 56, alignItems: 'center', justifyContent: 'center', gap: 2 },
-    label: { fontSize: 11, fontWeight: '700' },
+    item: { flex: 1, height: 54, alignItems: 'center', justifyContent: 'center', gap: 3 },
+    label: { fontSize: 10, fontWeight: '600' },
 });
 
 export default BottomTabNavigator;

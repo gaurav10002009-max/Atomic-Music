@@ -4,22 +4,32 @@ import { useTheme } from '../../hooks/useTheme';
 import { tapHaptic } from '../../utils/haptics';
 
 interface Props {
-    syncedLines: any[];
+    syncedLines: ReadonlyArray<object>;
     plainLyrics?: string | null;
     activeLineIndex: number;
     loading: boolean;
     onSeekToMs: (ms: number) => void;
 }
 
-const lineText = (l: any): string => String(l?.text ?? l?.line ?? l?.words ?? '').trim();
+const readField = (l: object, key: string): unknown => (l as Record<string, unknown>)[key];
+
+const lineText = (l: object): string => {
+    for (const k of ['text', 'line', 'words']) {
+        const v = readField(l, k);
+        if (typeof v === 'string') return v.trim();
+    }
+    return '';
+};
 
 /** Start time of a synced line in ms. Accepts ms fields directly, or seconds in `time`/`start`. */
-const lineMs = (l: any): number | null => {
+const lineMs = (l: object): number | null => {
     for (const k of ['timestampMs', 'timeMs', 'startTimeMs', 'startMs', 'ms']) {
-        if (typeof l?.[k] === 'number') return l[k];
+        const v = readField(l, k);
+        if (typeof v === 'number') return v;
     }
     for (const k of ['time', 'start', 'timestamp']) {
-        if (typeof l?.[k] === 'number') return l[k] <= 1200 ? l[k] * 1000 : l[k];
+        const v = readField(l, k);
+        if (typeof v === 'number') return v <= 1200 ? v * 1000 : v;
     }
     return null;
 };
@@ -28,24 +38,27 @@ interface LineProps {
     text: string;
     ms: number | null;
     active: boolean;
-    past: boolean;
     color: string;
     onSeekToMs: (ms: number) => void;
 }
 
-/** One lyric line. Memoised so a tick only re-renders the lines whose active/past state actually changed. */
-const LyricLine = React.memo(({ text, ms, active, past, color, onSeekToMs }: LineProps) => (
+/** One lyric line. Memoised so a tick only re-renders the lines whose active state actually changed. */
+const LyricLine = React.memo(({ text, ms, active, color, onSeekToMs }: LineProps) => (
     <Pressable
         disabled={ms === null}
         onPress={() => {
             if (ms === null) return;
             tapHaptic();
-            onSeekToMs(ms); // jumps playback straight to this line's timestampMs
+            onSeekToMs(ms); // jumps playback straight to this line's timestamp
         }}
     >
-        <Text style={[styles.line, { color, opacity: active ? 1 : past ? 0.45 : 0.3 }]}>{text}</Text>
+        <Text style={[active ? styles.lineActive : styles.lineInactive, { color, opacity: active ? 1 : 0.35 }]}>
+            {text}
+        </Text>
     </Pressable>
 ));
+
+const Separator: React.FC = () => <View style={styles.separator} />;
 
 /** Large, bold, left-aligned synced lyrics that fill the middle of the player in Lyrics mode. */
 const LeftAlignedLyricsView: React.FC<Props> = ({
@@ -56,11 +69,12 @@ const LeftAlignedLyricsView: React.FC<Props> = ({
     onSeekToMs,
 }) => {
     const theme = useTheme();
-    const listRef = useRef<FlatList<any>>(null);
+    const listRef = useRef<FlatList<object>>(null);
 
     useEffect(() => {
         if (activeLineIndex < 0 || activeLineIndex >= syncedLines.length) return;
-        listRef.current?.scrollToIndex({ index: activeLineIndex, viewPosition: 0.3, animated: true });
+        // viewPosition 0.33 keeps the active line in the upper third of the viewport.
+        listRef.current?.scrollToIndex({ index: activeLineIndex, viewPosition: 0.33, animated: true });
     }, [activeLineIndex, syncedLines.length]);
 
     if (loading) {
@@ -83,6 +97,7 @@ const LeftAlignedLyricsView: React.FC<Props> = ({
                 maxToRenderPerBatch={10}
                 removeClippedSubviews
                 contentContainerStyle={styles.listContent}
+                ItemSeparatorComponent={Separator}
                 onScrollToIndexFailed={(info) =>
                     listRef.current?.scrollToOffset({
                         offset: info.averageItemLength * info.index,
@@ -97,7 +112,6 @@ const LeftAlignedLyricsView: React.FC<Props> = ({
                             text={text}
                             ms={lineMs(item)}
                             active={index === activeLineIndex}
-                            past={activeLineIndex >= 0 && index < activeLineIndex}
                             color={theme.textPrimary}
                             onSeekToMs={onSeekToMs}
                         />
@@ -124,10 +138,12 @@ const LeftAlignedLyricsView: React.FC<Props> = ({
 
 const styles = StyleSheet.create({
     center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-    listContent: { paddingTop: 12, paddingBottom: 140 },
-    line: { fontSize: 30, lineHeight: 38, fontWeight: '800', letterSpacing: -0.4, textAlign: 'left', paddingVertical: 9 },
-    gap: { height: 18 },
-    plain: { fontSize: 24, lineHeight: 33, fontWeight: '800', letterSpacing: -0.3, textAlign: 'left' },
+    listContent: { paddingHorizontal: 24, paddingTop: 12, paddingBottom: 140 },
+    lineActive: { fontSize: 28, lineHeight: 34, fontWeight: '800', textAlign: 'left' },
+    lineInactive: { fontSize: 24, lineHeight: 30, fontWeight: '700', textAlign: 'left' },
+    separator: { height: 20 },
+    gap: { height: 20 },
+    plain: { fontSize: 24, lineHeight: 30, fontWeight: '700', textAlign: 'left' },
     empty: { fontSize: 17, fontWeight: '600' },
 });
 
